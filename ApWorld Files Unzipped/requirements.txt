@@ -1,0 +1,23 @@
+# Dependencies for the USUM client patcher (usum_patcher.py).
+#
+# Install with:
+#     pip install -r requirements.txt
+#
+# pyctr natively parses Nintendo 3DS containers (.3ds/.cci, .cia, .cxi),
+# which is what lets the patcher read RomFS GARCs and the ExeFS executable
+# straight out of the player's own game image - no manual dumping with
+# GodMode9/ctrtool/3dstool, and no rebuilding the image afterwards.
+#
+# It pulls in pycryptodomex for the NCCH/CIA crypto.
+pyctr>=0.7.0,<0.8
+
+# Windows process-memory bridge used by usum_memory_client.py to exchange
+# checks/items with a running Azahar instance.
+pymem>=1.13,<2
+
+# The graphical patcher uses tkinter, which ships with Python and so is not
+# listed here. Windows and macOS builds always include it; some Linux
+# distributions split it into a separate system package, e.g.
+#     sudo apt install python3-tk
+# Without it the patcher automatically falls back to text-mode prompts
+# (or run it explicitly with --cli).
