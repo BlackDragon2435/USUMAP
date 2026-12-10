@@ -110,6 +110,27 @@ MOVE_ID_SONIC_BOOM = 49
 
 BANNED_MOVE_IDS = Z_MOVE_IDS | {0, MOVE_ID_STRUGGLE}
 
+# Type of every move ID 0..728 (Gen 7 type order, Normal = 0), extracted
+# from the move table a/0/1/1 of a clean image. Used by same-type bias.
+MOVE_TYPES: bytes = bytes.fromhex(
+    "00000100000000090e0c0000000000000202000200000b000100010104000000000000000000000003060600100000000000"
+    "000309090e0a0a0a0e0e0d0a0e00020201010101000b0b0b000b0b030b0b0b060f090c0c0c0c05040404030d0d0d0d0d0000"
+    "0d0700000000000000070a000d0d0e0d00000002000007030304090a0a000000000d0d0001000d0300060002000a000b000d"
+    "00030a0000040d0500000000000000000001100600070900070000020b01070e00010010110003040a040c0007000e010400"
+    "0f050b0011050000000c0608000000000000000000090401060f0000100000080801000b1100010f0a09100d000005070d01"
+    "0a100000000000090e1010091000010000000c10000d0d00000b010d000101001000090d0d000710000a0100060d0d020009"
+    "040e0b00000300090a0807000b100209000506080b000d0a06070d01040e0a0b020e0800000f0b01020403000c0b0a0d0b0f"
+    "050c0a080d020d0d0101080d0a0000020200080601101010100d000d000d030000000d0d10000b10030d0a0c090101050310"
+    "100a0b0206060f0f050101010b0204100010080e0e070c0e0907040d0d080800020d0f0c090b0b05030308080500050b0200"
+    "060c0b0a06060605000f0f0d0009100b070710050d0d0d0d0308060d0d0501090306080d0c0a090301031000000000000003"
+    "0d010d0a000d0702080109100200000100090a090b0c06040e0f000c0c040f0d0b010a090b060b100d00020008090000010e"
+    "0c09090e0e100e09090c0101030406060707000c0c0b0b0e1110101111110b110c1111110011080000050a0d0a090b110c03"
+    "06110c000c110000110c00060102040404110a04021000000101020203030404050506060707080809090a0a0b0b0c0c0d0d"
+    "0e0e0f0f101011110c04060307100a0e11040b0b0b000300081006080d060910090d0803000f0b0d020f0f100e07100a1107"
+    "0c00000d09110d0407050a0d070807000c11000c090c0d0d080711050f"
+)
+assert len(MOVE_TYPES) == DEFAULT_MAX_MOVE_ID + 1
+
 # A curated pool of low-power, universally-usable DAMAGING moves used to
 # guarantee every species can actually attack from its very first level-up
 # move (see rail #2 in the module docstring). Every ID here is an ordinary
@@ -190,6 +211,8 @@ def randomize_learnset(
     max_move_id: int = DEFAULT_MAX_MOVE_ID,
     banned_moves: frozenset[int] | set[int] | None = None,
     force_damaging_first_move: bool = True,
+    preferred_types: tuple[int, ...] = (),
+    type_bias: int = 0,
 ) -> list[tuple[int, int]]:
     """
     Returns a new list of (move_id, level) pairs with every move ID
@@ -215,6 +238,12 @@ def randomize_learnset(
     for index, (_old_move, level) in enumerate(entries):
         if force_damaging_first_move and index == first_index:
             candidates = [m for m in EARLY_DAMAGING_MOVE_IDS if m not in banned and m not in used]
+            move = rng.choice(candidates) if candidates else _roll_move(rng, max_move_id, banned, used)
+        elif preferred_types and type_bias and rng.randrange(100) < type_bias:
+            candidates = [
+                m for m in range(1, max_move_id + 1)
+                if MOVE_TYPES[m] in preferred_types and m not in banned and m not in used
+            ]
             move = rng.choice(candidates) if candidates else _roll_move(rng, max_move_id, banned, used)
         else:
             move = _roll_move(rng, max_move_id, banned, used)
@@ -253,6 +282,8 @@ def randomize_learnset_garc(
     max_move_id: int = DEFAULT_MAX_MOVE_ID,
     banned_moves: frozenset[int] | set[int] | None = None,
     force_damaging_first_move: bool = True,
+    species_types: dict[int, tuple[int, int]] | None = None,
+    type_bias: int = 0,
 ) -> tuple[list[bytes], int, int]:
     """
     Randomizes every species/form's level-up moveset in an unpacked
@@ -280,6 +311,8 @@ def randomize_learnset_garc(
             max_move_id=max_move_id,
             banned_moves=banned_moves,
             force_damaging_first_move=force_damaging_first_move,
+            preferred_types=tuple(set((species_types or {}).get(i, ()))),
+            type_bias=type_bias,
         )
         rebuilt = build_learnset(new_entries)
         if rebuilt != subfile:

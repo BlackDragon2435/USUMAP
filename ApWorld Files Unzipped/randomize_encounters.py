@@ -85,6 +85,7 @@ import struct
 from pathlib import Path
 
 from . import garc_lib, item_randomizer
+from .rom_profiles import ROM_PROFILES
 
 # ---------------------------------------------------------------------------
 # Constants describing the Encounter7 / EncounterTable / Area7 byte layout
@@ -276,16 +277,14 @@ LEGENDARY_MYTHICAL_ULTRABEAST_IDS = frozenset({
 # Ultra Sun, encdata = 083 -> a/0/8/3 for Ultra Moon)
 # ---------------------------------------------------------------------------
 #
-# This is the single source of truth for "which encdata GARC index goes
-# with which game version" - rom.py imports resolve_encdata_garc_index()
-# (and resolve_game_version()) from here instead of keeping its own,
-# separate bool-cast logic, so the two can never drift out of sync.
+# Version-specific indices live in rom_profiles; callers use the resolvers
+# here so Option objects, integers and strings follow the same validation.
 
 GAME_VERSION_ULTRA_SUN = "ultra_sun"
 GAME_VERSION_ULTRA_MOON = "ultra_moon"
 
-GARC_INDEX_ENCDATA_ULTRA_SUN = 82   # a/0/8/2
-GARC_INDEX_ENCDATA_ULTRA_MOON = 83  # a/0/8/3
+GARC_INDEX_ENCDATA_ULTRA_SUN = ROM_PROFILES[GAME_VERSION_ULTRA_SUN].encdata_index
+GARC_INDEX_ENCDATA_ULTRA_MOON = ROM_PROFILES[GAME_VERSION_ULTRA_MOON].encdata_index
 ROUTE_1_AREA_INDICES_USUM = frozenset({0, 1, 3})
 
 
@@ -996,6 +995,65 @@ def build_species_map(seed: int, max_species_id: int, excluded: set[int]) -> dic
     return species_map
 
 
+def species_bst(species: int) -> int:
+    from .totem_randomizer import SPECIES_BST
+
+    return SPECIES_BST[species - 1] if 1 <= species <= len(SPECIES_BST) else 0
+
+
+def build_bst_species_map(
+    seed, max_species_id: int, excluded: set[int] | frozenset[int], tolerance_percent: int = 10,
+) -> dict[int, int]:
+    """
+    Map every species to a random species with a similar base stat total.
+
+    The window starts at +/- ``tolerance_percent`` of the original BST and
+    widens until at least five candidates exist, so every species always
+    resolves. Excluded species map to themselves and are never targets.
+    """
+    rng = random.Random(f"{seed}:bst_map")
+    pool = [s for s in range(1, max_species_id + 1) if s not in excluded]
+    species_map: dict[int, int] = {s: s for s in excluded}
+    species_map[0] = 0
+    for species in range(1, max_species_id + 1):
+        if species in excluded:
+            continue
+        bst = species_bst(species)
+        window = max(1, bst * tolerance_percent // 100)
+        while True:
+            candidates = [s for s in pool if abs(species_bst(s) - bst) <= window and s != species]
+            if len(candidates) >= 5 or window > 800:
+                break
+            window *= 2
+        species_map[species] = rng.choice(candidates or pool)
+    return species_map
+
+
+class AreaOneToOneResolver:
+    """
+    Per-area 1:1 replacement: within one map area every distinct vanilla
+    species becomes one distinct random species, so an area keeps the same
+    number of distinct encounters it had in vanilla.
+    """
+
+    def __init__(self, seed, area_index: int, max_species_id: int, excluded: set[int] | frozenset[int]):
+        self._rng = random.Random(f"{seed}:area:{area_index}")
+        self._pool = [s for s in range(1, max_species_id + 1) if s not in excluded]
+        self._excluded = excluded
+        self._mapping: dict[int, int] = {}
+
+    def __call__(self, species: int, primary: bool = False) -> int:
+        if species in self._excluded:
+            return species
+        if species not in self._mapping:
+            used = set(self._mapping.values())
+            choice = self._rng.choice(self._pool)
+            while choice in used and len(used) < len(self._pool):
+                choice = self._rng.choice(self._pool)
+            self._mapping[species] = choice
+        return self._mapping[species]
+
+
 def load_species_map(path: Path) -> dict[int, int]:
     with open(path, "r", encoding="utf-8") as f:
         raw = json.load(f)
@@ -1022,6 +1080,7 @@ def randomize_encdata_garc(
     excluded: set[int] | frozenset[int] | None = None,
     early_game_safety: bool = False,
     early_game_species: tuple[int, ...] = (),
+    area_resolver_factory=None,
 ) -> tuple[list[bytes], int, int, int]:
     """
     Walks every map area's encounter-tables subfile inside an unpacked
@@ -1052,7 +1111,7 @@ def randomize_encdata_garc(
     pool itself (as opposed to the pure-random fallback used once that
     pool runs out), only meaningful when `guarantee_dexsanity` is True.
     """
-    files = list(garc.files)
+    files = garc_lib.copy_members(garc.files)
     num_areas = len(files) // ENCOUNTER_AREA_STRIDE
     if num_areas == 0:
         raise ValueError(
@@ -1095,6 +1154,8 @@ def randomize_encdata_garc(
             continue  # Area has no wild encounter tables at all.
         areas_with_tables += 1
         area_resolver = resolver
+        if area_resolver_factory is not None and assigner is None:
+            area_resolver = area_resolver_factory(area_index)
         if early_game_safety and area_index in ROUTE_1_AREA_INDICES_USUM:
             if not early_game_species:
                 raise ValueError("early_game_safety requires a non-empty safe species pool")

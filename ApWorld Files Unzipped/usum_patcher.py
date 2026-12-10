@@ -78,6 +78,7 @@ import os
 import queue
 import shutil
 import sys
+import tempfile
 import threading
 import traceback
 from contextlib import contextmanager
@@ -108,8 +109,12 @@ if __package__ in (None, ""):
     __package__ = "USUM"
 
 from . import bgm_randomizer, garc_lib, patch_jobs, shiny_patcher  # noqa: E402
+from . import follower_plugin as follower_plugin_lib  # noqa: E402
 from .patch_jobs import PatchConfig  # noqa: E402
-from .field_item_placements import native_field_location_ids, parse_placements  # noqa: E402
+from .field_item_placements import native_ids_match, parse_placements  # noqa: E402
+from .item_labels import parse_labels  # noqa: E402
+from .patch_container import LoadedPatch, PatchFileError, read_patch_file  # noqa: E402
+from . import emulator_install  # noqa: E402
 from .version import APUSUM_FORMAT_VERSION, PACK_VERSION  # noqa: E402
 
 APUSUM_FORMAT = "apusum"
@@ -166,7 +171,9 @@ def _missing_pyctr_message() -> str:
             f"{sys.version_info.minor} --platform win_amd64 pyctr\n\n"
             "Then restart the Archipelago Launcher.\n\n"
             "(If that folder is read-only, re-run the command from an Administrator\n"
-            "PowerShell window.)"
+            "PowerShell window, then run this in the same window so your normal user\n"
+            "account can read what was installed:\n\n"
+            f'    icacls "{target}" /reset /T /C /Q\n)'
         )
 
     return (
@@ -181,19 +188,72 @@ def _missing_pyctr_message() -> str:
     )
 
 
+def _unreadable_library_entries(library_dir: Path) -> list[Path]:
+    """
+    Folders and files in `lib` that exist but this user cannot read.
+
+    An elevated `pip install --target` can leave packages with owner-only
+    permissions. Python then finds `pyctr/__init__.py` but cannot list
+    `pyctr/`, which surfaces as "No module named 'pyctr.type'".
+    """
+    try:
+        entries = list(os.scandir(library_dir))
+    except OSError:
+        return []
+    unreadable = []
+    for entry in entries:
+        try:
+            if entry.is_dir():
+                os.listdir(entry.path)
+            else:
+                with open(entry.path, "rb"):
+                    pass
+        except PermissionError:
+            unreadable.append(Path(entry.path))
+        except OSError:
+            continue
+    return sorted(unreadable)
+
+
+def _permission_fix_message(folders: list[Path]) -> str:
+    # icacls accepts only one path per call, so loop over them in PowerShell.
+    quoted = ", ".join("'" + str(folder).replace("'", "''") + "'" for folder in folders)
+    return (
+        "Your user account is not allowed to read these installed library files\n"
+        "(they were most likely installed from an Administrator window):\n\n"
+        + "".join(f"    {folder}\n" for folder in folders)
+        + "\nFix it by running this ONCE in an Administrator PowerShell window, then\n"
+        "restart the Archipelago Launcher:\n\n"
+        f"    foreach ($p in {quoted}) {{ icacls $p /reset /T /C /Q }}"
+    )
+
+
 def _require_pyctr():
     """
-    Imports pyctr, turning the ImportError into an actionable message.
+    Imports pyctr, turning any import failure into an actionable message.
 
     Kept lazy so that `--help` and manifest validation still work on a
     machine that hasn't installed the dependency yet.
     """
+    library_dir = Path(sys.executable).parent / "lib"
+    if str(library_dir) not in sys.path:
+        sys.path.append(str(library_dir))
     try:
         from pyctr.type.cci import CCIReader
         from pyctr.type.cia import CIAReader
         from pyctr.type.ncch import NCCHReader
-    except ImportError as exc:
-        raise PatcherError(_missing_pyctr_message()) from exc
+    except Exception as exc:
+        loaded = sys.modules.get("pyctr")
+        unreadable = _unreadable_library_entries(library_dir)
+        advice = _permission_fix_message(unreadable) if unreadable else _missing_pyctr_message()
+        raise PatcherError(
+            f"{advice}\n\n"
+            f"Underlying import error: {type(exc).__name__}: {exc}\n"
+            f"pyctr.__file__: {getattr(loaded, '__file__', None)!r}\n"
+            f"pyctr.__path__: {getattr(loaded, '__path__', None)!r}\n"
+            f"sys.executable: {sys.executable}\n"
+            f"sys.path: {sys.path!r}"
+        ) from exc
     return CCIReader, CIAReader, NCCHReader
 
 
@@ -201,15 +261,16 @@ def _require_pyctr():
 # Patch manifest
 # ---------------------------------------------------------------------------
 
-def load_patch(path: Path) -> dict:
-    """Reads and validates a `.apusum` manifest."""
+def load_patch_file(path: Path) -> LoadedPatch:
+    """Reads and validates a `.apusum` file (container or legacy plain JSON)."""
     if not path.is_file():
         raise PatcherError(f"Patch file not found: {path}")
 
     try:
-        manifest = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise PatcherError(f"{path.name} is not a valid .apusum file (bad JSON: {exc}).") from exc
+        loaded = read_patch_file(path)
+    except PatchFileError as exc:
+        raise PatcherError(str(exc)) from exc
+    manifest = loaded.manifest
 
     if not isinstance(manifest, dict) or manifest.get("format") != APUSUM_FORMAT:
         raise PatcherError(f"{path.name} does not look like an Archipelago USUM patch file.")
@@ -232,7 +293,12 @@ def load_patch(path: Path) -> dict:
             "and patcher match. Do not continue with mismatched versions."
         )
 
-    return manifest
+    return loaded
+
+
+def load_patch(path: Path) -> dict:
+    """The validated USUM manifest inside a `.apusum` file."""
+    return load_patch_file(path).manifest
 
 
 def config_from_manifest(manifest: dict) -> PatchConfig:
@@ -551,6 +617,7 @@ class LayeredFSWriter:
         self.citra_root = out_root / "citra" / "load" / "mods" / title_id
         self.luma_root = out_root / "luma" / "titles" / title_id
         self.written: list[str] = []
+        self.extra_readme_lines: list[str] = []
 
     def write_romfs_file(self, romfs_path: str, data: bytes) -> None:
         citra_dest = (self.citra_root / "romfs").joinpath(*romfs_path.split("/"))
@@ -585,7 +652,7 @@ class LayeredFSWriter:
         except OSError:
             shutil.copyfile(source, destination)
 
-    def write_readme(self, manifest: dict, summaries: list[str]) -> None:
+    def write_readme(self, manifest: dict, summaries: list[str], server: str = "") -> None:
         slot = manifest.get("slot_name", "?")
         seed = manifest.get("seed", "?")
         version = "Ultra Moon" if self.title_id.upper().endswith("5100") else "Ultra Sun"
@@ -599,71 +666,57 @@ class LayeredFSWriter:
             f"Seed     : {seed}",
             f"Game     : {version}",
             f"Title ID : {self.title_id}",
+            *([f"Server   : {server}"] if server else []),
             "",
             "What this seed changes:",
         ]
         lines += [f"  - {s}" for s in summaries] or ["  (nothing - all randomizer options were off)"]
         lines += [
             "",
-            "-" * 60,
-            "INSTALL - Citra / Azahar",
-            "-" * 60,
-            "Copy the 'load' folder from inside the 'citra' folder into your",
-            "Azahar/Citra user directory, merging with any existing 'load' folder.",
-            "(In Azahar/Citra: right click the game -> Open Mod Data Location.)",
-            "",
-            "-" * 60,
-            "INSTALL - Luma3DS (real hardware)",
-            "-" * 60,
-            "Copy the 'titles' folder from inside the 'luma' folder into the",
-            "'luma' folder on your SD card, merging with what's already there,",
-            "so you end up with: /luma/titles/" + self.title_id + "/romfs/...",
-            "Then hold SELECT while booting and enable 'Enable game patching'.",
-            "",
-            "Only ONE of the two folders is needed - use whichever matches how",
-            "you play. Both contain exactly the same patched game files.",
+            "How to install: see INSTALL_INSTRUCTIONS.txt in this folder.",
         ]
         if has_code:
             lines += [
                 "",
-                "-" * 60,
-                "NOTE - modified executable",
-                "-" * 60,
-                "This seed changes an option hardcoded in the game's ARM executable.",
-                "A patched executable is therefore included:",
-                "  Citra/Azahar : load/mods/" + self.title_id + "/exefs/code.bin",
+                "Note: this seed also patches the game's executable (code.bin):",
+                "  Azahar/Citra : load/mods/" + self.title_id + "/exefs/code.bin",
                 "  Luma3DS      : luma/titles/" + self.title_id + "/code.bin",
-                "Luma additionally requires 'Enable game patching' to be switched on,",
-                "otherwise executable Quality of Life changes silently will not apply.",
+                "On a real 3DS this needs Luma's 'Enable game patching' setting.",
             ]
+
+        lines += self.extra_readme_lines
 
         readme = self.out_root / "README.txt"
         readme.parent.mkdir(parents=True, exist_ok=True)
         readme.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
         install_instructions = self.out_root / "INSTALL_INSTRUCTIONS.txt"
-        citra_folders = "romfs and exefs folders" if has_code else "romfs folder"
         install_instructions.write_text(
             "\n".join(
                 [
                     "Pokemon USUM Archipelago - Installation",
                     "=========================================",
                     "",
-                    "Citra / Azahar",
-                    "1. Right-click Pokemon Ultra Sun / Ultra Moon in the emulator.",
-                    "2. Choose 'Open Mods Location' or 'Open Mod Data Location'.",
-                    f"3. Copy the {citra_folders} from:",
-                    f"   citra/load/mods/{self.title_id}/",
-                    "   into the folder that opened, then restart the emulator.",
+                    "If you left 'Install straight into my emulator' ticked in the",
+                    "USUM Patcher, everything is ALREADY installed. Just start the game.",
                     "",
-                    "Luma3DS (real 3DS hardware)",
-                    "1. Copy the contents of the output's luma folder to the luma folder",
-                    "   on the SD card, merging the existing titles folder.",
-                    "2. Hold SELECT while booting the console.",
+                    "Azahar / Citra / Lime3DS (installing by hand)",
+                    "1. In the emulator choose File -> Open Azahar Folder",
+                    "   (Citra: File -> Open Citra Folder).",
+                    "2. Copy everything INSIDE this output's 'citra' folder (the 'load'",
+                    "   folder and, if present, the 'sdmc' folder) into the folder that",
+                    "   opened. Let Windows merge the folders.",
+                    f"   You should end up with load/mods/{self.title_id}/romfs/...",
+                    "3. Restart the emulator and start the game.",
+                    "",
+                    "Real 3DS with Luma3DS",
+                    "1. Copy everything INSIDE this output's 'luma' folder into the",
+                    "   'luma' folder on your SD card, merging folders.",
+                    "2. Hold SELECT while turning the 3DS on.",
                     "3. Enable 'Enable game patching', save, and start the game.",
                     "",
-                    "Use only the Citra/Azahar instructions OR the Luma3DS instructions,",
-                    "depending on where you play.",
+                    "Use only ONE of the two sets of steps, depending on where you play.",
+                    *self.extra_readme_lines,
                     "",
                 ]
             ),
@@ -675,20 +728,105 @@ class LayeredFSWriter:
 # Patching
 # ---------------------------------------------------------------------------
 
+def _usum_host_setting(name: str):
+    """A `usum_options` host.yaml value, or None outside Archipelago."""
+    try:
+        import settings as ap_settings
+
+        return getattr(ap_settings.get_settings()["usum_options"], name)
+    except Exception:
+        return None
+
+
+def _default_follower_plugin() -> Path | None:
+    """The host.yaml `usum_options.follower_plugin` path, when running inside Archipelago."""
+    configured = str(_usum_host_setting("follower_plugin") or "")
+    return Path(configured).expanduser() if configured.strip() else None
+
+
+def _default_follower_download() -> bool:
+    configured = _usum_host_setting("follower_auto_download")
+    return True if configured is None else bool(configured)
+
+
+def _install_follower(
+    config: PatchConfig,
+    writer: "LayeredFSWriter",
+    follower_plugin: Path | None,
+    log,
+    allow_download: bool | None = None,
+    downloader: "follower_plugin_lib.Downloader | None" = None,
+    cache_dir: Path | None = None,
+) -> str:
+    """
+    Installs the follower plugin: an explicitly supplied file wins, then the
+    host.yaml path, then (if allowed) the hash-pinned official download.
+    Without any of those it writes FOLLOWER_PLUGIN_NEEDED.txt instead.
+    """
+    if follower_plugin is None:
+        follower_plugin = _default_follower_plugin()
+    if follower_plugin is not None:
+        try:
+            plugin = follower_plugin_lib.load_follower_plugin(follower_plugin, config.title_id)
+        except follower_plugin_lib.FollowerPluginError as exc:
+            raise PatcherError(f"Follower plugin rejected: {exc}") from exc
+    else:
+        if allow_download is None:
+            allow_download = _default_follower_download()
+        reason = "downloads are switched off (--no-follower-download / follower_auto_download: false)"
+        plugin = None
+        if allow_download:
+            log("  [follower] downloading the official Gen VII Field Follower archive ...")
+            try:
+                plugin = follower_plugin_lib.fetch_official_plugin(
+                    config.title_id, cache_dir=cache_dir, downloader=downloader
+                )
+            except follower_plugin_lib.FollowerPluginError as exc:
+                reason = str(exc)
+        if plugin is None:
+            notice = follower_plugin_lib.missing_plugin_notice(config.title_id, reason)
+            (writer.out_root / "FOLLOWER_PLUGIN_NEEDED.txt").write_text(notice, encoding="utf-8")
+            writer.extra_readme_lines += ["", "FOLLOWER POKEMON: no plugin installed - see FOLLOWER_PLUGIN_NEEDED.txt"]
+            log(f"  [follower] WARNING: follower_pokemon is on but no plugin was installed: {reason}")
+            log(f"  [follower] download it from {follower_plugin_lib.DOWNLOAD_PAGE} and pass --follower-plugin\n")
+            return "follower Pokemon: enabled, but no plugin installed (see FOLLOWER_PLUGIN_NEEDED.txt)"
+    follower_plugin_lib.install_follower_plugin(writer.out_root, config.title_id, plugin)
+    writer.written.append(f"luma/plugins/{config.title_id}/{follower_plugin_lib.PLUGIN_FILENAME}")
+    writer.extra_readme_lines += follower_plugin_lib.install_notes(config.title_id, bool(config.randomize_shops))
+    log(f"  [follower] installed {plugin.source_name} ({len(plugin.data):,} bytes)\n")
+    return f"follower Pokemon: 3GX plugin installed from {plugin.source_name}"
+
+
 def apply_patch(
     rom_path: Path,
     patch_path: Path,
     out_root: Path | None = None,
     make_zip: bool = False,
     log=print,
+    follower_plugin: Path | None = None,
+    follower_download: bool | None = None,
+    install_dir: Path | None = None,
+    cpu_clock: int | None = emulator_install.KEEP_CPU_CLOCK,
 ) -> Path:
     """
     Full end-to-end run: open the ROM, patch every GARC the seed requires,
     optionally patch the executable's shiny odds, and write LayeredFS trees.
 
+    `follower_plugin` is a user-supplied follower `.3gx`/`.zip`; it is only
+    used when the seed enables `follower_pokemon` (falling back to the
+    host.yaml setting, then to the hash-pinned official download unless
+    `follower_download` is False).
+
+    `install_dir` is an Azahar/Citra user folder to install the finished mod
+    into (see emulator_install.py); None leaves installing to the player.
+    `cpu_clock` (only with `install_dir`) sets that emulator's per-game CPU
+    clock percentage to smooth out the game's built-in slowdown; None resets
+    it and KEEP_CPU_CLOCK leaves it alone.
+
     Returns the output folder (or the .zip, if `make_zip`).
     """
-    manifest = load_patch(patch_path)
+    loaded = load_patch_file(patch_path)
+    manifest = loaded.manifest
     config = config_from_manifest(manifest)
     try:
         placements = parse_placements(
@@ -696,50 +834,77 @@ def apply_patch(
             overworld=bool(config.randomize_overworld_items),
             hidden=bool(config.randomize_hidden_items),
         )
-        expected_native = native_field_location_ids(
+        if not native_ids_match(
+            manifest.get("native_field_location_ids"),
             placements,
             overworld=bool(config.randomize_overworld_items),
             hidden=bool(config.randomize_hidden_items),
-        )
-        if manifest.get("native_field_location_ids") != expected_native:
+            remote_items=bool(config.remote_items),
+        ):
             raise ValueError("The native field-item list does not match the filled placements.")
+        labels = parse_labels(manifest.get("placement_labels"))
     except ValueError as exc:
         raise PatcherError(f"Invalid .apusum placement data: {exc}") from exc
-    jobs = patch_jobs.build_jobs(config, placements)
+    jobs = patch_jobs.build_jobs(config, placements, labels)
 
     slot_name = manifest.get("slot_name") or patch_path.stem
     if out_root is None:
         out_root = patch_path.parent / f"{slot_name}_USUM_LayeredFS"
+    out_root = out_root.resolve()
+    if out_root.exists():
+        raise PatcherError(
+            f"Output already exists: {out_root}\n"
+            "Choose a new output directory. Existing files are never overwritten."
+        )
+    if make_zip and out_root.with_suffix(out_root.suffix + ".zip").exists():
+        raise PatcherError(f"Output archive already exists: {out_root}.zip")
 
     log(f"Patch    : {patch_path.name} (slot '{slot_name}', seed {config.seed})")
     log(f"Game     : {'Ultra Moon' if config.is_ultra_moon else 'Ultra Sun'} [{config.title_id}]")
     log(f"ROM      : {rom_path.name}")
     log("")
 
-    if not jobs and not config.randomize_bgm and not config.needs_exefs_patch:
+    if (
+        not jobs
+        and not config.randomize_bgm
+        and not config.needs_exefs_patch
+        and not config.follower_pokemon
+    ):
         raise PatcherError(
             "This seed has every randomizer option switched off, so there is nothing to patch. "
             "You can play on an unmodified game."
         )
 
-    staging_root = out_root.with_name(f".{out_root.name}.building")
-    if staging_root.exists():
-        shutil.rmtree(staging_root)
-
+    out_root.parent.mkdir(parents=True, exist_ok=True)
+    staging_root = Path(tempfile.mkdtemp(prefix=".usum-patch-", dir=out_root.parent))
     writer = LayeredFSWriter(staging_root, config.title_id)
     try:
         with RomImage(rom_path) as rom:
             _verify_title(rom, config)
             summaries: list[str] = []
 
+            source = patch_jobs.GarcSource(rom.read_romfs_file)
             for job in jobs:
                 log(f"  [{job.label}] reading {job.romfs_path} ...")
                 try:
-                    raw = rom.read_romfs_file(job.romfs_path)
-                    garc = garc_lib.GARC.unpack(raw)
-                    new_files, summary = job.apply(garc)
-                    packed = garc.pack(new_files)
-                    writer.write_romfs_file(job.romfs_path, packed)
+                    if job.raw:
+                        outputs, summary = job.apply(rom.read_romfs_file)
+                        for romfs_path, data in outputs.items():
+                            writer.write_romfs_file(romfs_path, data)
+                        written = sum(len(data) for data in outputs.values())
+                    else:
+                        garc = source.garc(job.garc_index)
+                        new_files, summary = job.apply(garc, source)
+                        packed = garc.pack(new_files)
+                        try:
+                            garc.verify_packed(packed, new_files)
+                        except garc_lib.GARCFormatError as exc:
+                            raise PatcherError(
+                                f"Repacked '{job.label}' GARC failed round-trip validation: {exc}"
+                            ) from exc
+                        source.record(job.garc_index, new_files)
+                        writer.write_romfs_file(job.romfs_path, packed)
+                        written = len(packed)
                 except PatcherError:
                     raise
                 except Exception as exc:
@@ -752,7 +917,12 @@ def apply_patch(
 
                 summaries.append(f"{job.label}: {summary}")
                 log(f"  [{job.label}] {summary}")
-                log(f"  [{job.label}] wrote {len(packed):,} bytes\n")
+                log(f"  [{job.label}] wrote {written:,} bytes\n")
+
+            if config.follower_pokemon:
+                summaries.append(_install_follower(config, writer, follower_plugin, log, follower_download))
+            elif follower_plugin is not None:
+                log("  [follower] follower_pokemon is off for this seed; the supplied plugin was not installed\n")
 
             if config.randomize_bgm:
                 log("  [bgm] shuffling sound-archive music pointers ...")
@@ -783,10 +953,10 @@ def apply_patch(
                         "No existing mod output was changed."
                     ) from exc
 
-            writer.write_readme(manifest, summaries)
+            writer.write_readme(manifest, summaries, server=loaded.server)
 
         if out_root.exists():
-            shutil.rmtree(out_root)
+            raise PatcherError(f"Output directory appeared while patching: {out_root}")
         staging_root.replace(out_root)
         writer.out_root = out_root
     except Exception:
@@ -795,6 +965,33 @@ def apply_patch(
         raise
 
     log(f"Done. {len(writer.written)} file(s) written to:\n  {out_root}")
+
+    if install_dir is not None:
+        try:
+            installed = emulator_install.install_to_emulator(out_root, install_dir, config.title_id)
+            clock_file = None
+            if cpu_clock != emulator_install.KEEP_CPU_CLOCK:
+                clock_file = emulator_install.set_cpu_clock(install_dir, config.title_id, cpu_clock)
+        except OSError as exc:
+            raise PatcherError(
+                f"The mod was built in {out_root}, but installing it into the emulator failed:\n\n{exc}\n\n"
+                "Close the emulator and try again, or copy the files by hand (see INSTALL_INSTRUCTIONS.txt)."
+            ) from exc
+        log("")
+        for line in installed.describe():
+            log(line)
+        if clock_file is not None:
+            log(
+                f"Emulated CPU clock for this game set to {cpu_clock}% ({clock_file.name})"
+                if cpu_clock is not None
+                else f"Emulated CPU clock for this game reset to the emulator default ({clock_file.name})"
+            )
+
+    log("")
+    if loaded.server:
+        log(f"Connect the USUM Client to: {loaded.server}  (slot name: {loaded.player_name or slot_name})")
+    else:
+        log(f"Connect the USUM Client to your room's address with slot name: {loaded.player_name or slot_name}")
 
     if make_zip:
         archive = shutil.make_archive(str(out_root), "zip", root_dir=str(out_root))
@@ -976,7 +1173,9 @@ class PatcherWindow:
     onto a queue that the UI thread drains on a timer.
     """
 
-    def __init__(self, master, rom: str = "", patch: str = "", out: str = "", make_zip: bool = False):
+    def __init__(
+        self, master, rom: str = "", patch: str = "", out: str = "", make_zip: bool = False, follower: str = ""
+    ):
         import tkinter as tk
         from tkinter import ttk
 
@@ -987,14 +1186,24 @@ class PatcherWindow:
         self.result_path: Path | None = None
 
         master.title(GUI_TITLE)
-        master.minsize(680, 460)
+        master.minsize(720, 640)
         master.columnconfigure(0, weight=1)
         master.rowconfigure(2, weight=1)
 
-        self.rom_var = tk.StringVar(value=rom)
+        self.rom_var = tk.StringVar(value=rom or _load_prefs().get("rom", ""))
         self.patch_var = tk.StringVar(value=patch)
         self.out_var = tk.StringVar(value=out)
+        self.follower_var = tk.StringVar(value=follower)
         self.zip_var = tk.BooleanVar(value=make_zip)
+        detected_emu = _load_prefs().get("emulator_dir") or str(emulator_install.find_user_dir() or "")
+        self.emu_var = tk.StringVar(value=detected_emu)
+        self.install_var = tk.BooleanVar(value=bool(detected_emu))
+        saved_clock = _load_prefs().get("cpu_clock_choice")
+        self.clock_var = tk.StringVar(
+            value=saved_clock
+            if saved_clock in emulator_install.CPU_CLOCK_CHOICES
+            else emulator_install.DEFAULT_CPU_CLOCK_CHOICE
+        )
         self.status_var = tk.StringVar(value="Select your game image and patch file, then press Patch Game.")
 
         # ---- file pickers ------------------------------------------------
@@ -1016,14 +1225,33 @@ class PatcherWindow:
             self._browse_patch,
             "The .apusum file generated for your slot.",
         )
+        self._file_row(
+            files, 2,
+            "Follower plugin:",
+            self.follower_var,
+            self._browse_follower,
+            "Optional - leave blank. Only used if your seed turned on follower_pokemon.",
+        )
 
         # ---- options -----------------------------------------------------
-        opts = ttk.LabelFrame(master, text="Output", padding=10)
+        opts = ttk.LabelFrame(master, text="Install", padding=10)
         opts.grid(row=1, column=0, sticky="ew", padx=10, pady=4)
         opts.columnconfigure(1, weight=1)
 
+        ttk.Checkbutton(
+            opts,
+            text="Install straight into my emulator (recommended for Azahar / Citra / Lime3DS)",
+            variable=self.install_var,
+        ).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
         self._file_row(
-            opts, 0,
+            opts, 1,
+            "Emulator folder:",
+            self.emu_var,
+            self._browse_emu,
+            "Auto-detected. To check it in Azahar, use File > Open Azahar Folder.",
+        )
+        self._file_row(
+            opts, 2,
             "Output folder:",
             self.out_var,
             self._browse_out,
@@ -1031,8 +1259,23 @@ class PatcherWindow:
             browse_label="Browse...",
         )
         ttk.Checkbutton(
-            opts, text="Package the finished mod into a .zip", variable=self.zip_var
-        ).grid(row=2, column=1, sticky="w", pady=(6, 0))
+            opts, text="Also package the finished mod into a .zip (for a real 3DS / sharing)", variable=self.zip_var
+        ).grid(row=6, column=1, sticky="w", pady=(6, 0))
+
+        ttk.Label(opts, text="Smoothness:").grid(row=7, column=0, sticky="w", padx=(0, 8), pady=(8, 0))
+        ttk.Combobox(
+            opts,
+            textvariable=self.clock_var,
+            values=list(emulator_install.CPU_CLOCK_CHOICES),
+            state="readonly",
+        ).grid(row=7, column=1, sticky="ew", pady=(8, 0))
+        ttk.Label(
+            opts,
+            text="Overclocks the emulated 3DS for this game only, removing the game's own lag in towns and "
+            "big battles. Used when installing into the emulator.",
+            foreground="#666666",
+            wraplength=520,
+        ).grid(row=8, column=1, sticky="w")
 
         # ---- log ---------------------------------------------------------
         logframe = ttk.LabelFrame(master, text="Progress", padding=6)
@@ -1076,9 +1319,10 @@ class PatcherWindow:
         """
         try:
             _require_pyctr()
-        except PatcherError as exc:
+        except Exception as exc:
+            # Never let a dependency problem stop the window from opening.
             self.log("Dependency problem - patching will fail until this is fixed:\n", "error")
-            self.log(str(exc), "error")
+            self.log(str(exc) if isinstance(exc, PatcherError) else traceback.format_exc(), "error")
             self.status_var.set("Missing dependency: pyctr. See the log above.")
 
     # -- construction helpers ---------------------------------------------
@@ -1120,6 +1364,29 @@ class PatcherWindow:
         )
         if chosen:
             self.patch_var.set(chosen)
+
+    def _browse_follower(self):
+        from tkinter import filedialog
+
+        chosen = filedialog.askopenfilename(
+            parent=self.master,
+            title="Select the downloaded Follower Pokemon plugin (.zip or .3gx)",
+            filetypes=(("Follower plugin", "*.zip *.3gx"), ("All files", "*.*")),
+            initialdir=self._initial_dir(self.follower_var),
+        )
+        if chosen:
+            self.follower_var.set(chosen)
+
+    def _browse_emu(self):
+        from tkinter import filedialog
+
+        chosen = filedialog.askdirectory(
+            parent=self.master,
+            title="Select your Azahar / Citra user folder (it contains 'sdmc' and 'config')",
+            initialdir=self.emu_var.get() or str(Path.home()),
+        )
+        if chosen:
+            self.emu_var.set(chosen)
 
     def _browse_out(self):
         from tkinter import filedialog
@@ -1191,6 +1458,37 @@ class PatcherWindow:
 
         out_raw = _clean_input_path(self.out_var.get())
         out_root = Path(out_raw).expanduser() if out_raw else None
+        follower_raw = _clean_input_path(self.follower_var.get())
+        follower_path = Path(follower_raw).expanduser() if follower_raw else None
+        if follower_path is not None and not follower_path.is_file():
+            messagebox.showerror(
+                GUI_TITLE, f"That follower plugin does not exist:\n\n{follower_path}", parent=self.master
+            )
+            return
+
+        install_dir: Path | None = None
+        if self.install_var.get():
+            emu_raw = _clean_input_path(self.emu_var.get())
+            install_dir = Path(emu_raw).expanduser() if emu_raw else None
+            if install_dir is None or not emulator_install.looks_like_user_dir(install_dir):
+                messagebox.showerror(
+                    GUI_TITLE,
+                    "Could not find your emulator folder.\n\n"
+                    "Start Azahar once so it creates its folder, or pick it with Browse "
+                    "(Azahar: File > Open Azahar Folder), or untick 'Install straight into my emulator'.",
+                    parent=self.master,
+                )
+                return
+
+        prefs = _load_prefs()
+        prefs["rom"] = str(rom_path)
+        prefs["cpu_clock_choice"] = self.clock_var.get()
+        if install_dir is not None:
+            prefs["emulator_dir"] = str(install_dir)
+        _save_prefs(prefs)
+        cpu_clock = emulator_install.CPU_CLOCK_CHOICES.get(
+            self.clock_var.get(), emulator_install.KEEP_CPU_CLOCK
+        )
 
         self.log_widget.configure(state="normal")
         self.log_widget.delete("1.0", "end")
@@ -1203,13 +1501,22 @@ class PatcherWindow:
 
         self.worker = threading.Thread(
             target=self._run_patch,
-            args=(rom_path, patch_path, out_root, bool(self.zip_var.get())),
+            args=(rom_path, patch_path, out_root, bool(self.zip_var.get()), follower_path, install_dir, cpu_clock),
             daemon=True,
             name="USUMPatcher",
         )
         self.worker.start()
 
-    def _run_patch(self, rom_path: Path, patch_path: Path, out_root: Path | None, make_zip: bool) -> None:
+    def _run_patch(
+        self,
+        rom_path: Path,
+        patch_path: Path,
+        out_root: Path | None,
+        make_zip: bool,
+        follower: Path | None,
+        install_dir: Path | None = None,
+        cpu_clock: int | None = emulator_install.KEEP_CPU_CLOCK,
+    ) -> None:
         """Worker thread - must only ever talk back through the queue."""
         try:
             result = apply_patch(
@@ -1218,20 +1525,28 @@ class PatcherWindow:
                 out_root,
                 make_zip=make_zip,
                 log=lambda message="": self.queue.put(("log", message)),
+                follower_plugin=follower,
+                install_dir=install_dir,
+                cpu_clock=cpu_clock,
             )
-            self.queue.put(("done", result))
+            self.queue.put(("done", (result, install_dir is not None)))
         except PatcherError as exc:
             self.queue.put(("error", str(exc)))
         except Exception:
             self.queue.put(("crash", traceback.format_exc()))
 
-    def _on_success(self, result) -> None:
+    def _on_success(self, payload) -> None:
+        result, installed = payload
         self.result_path = Path(result)
         self.patch_button.configure(state="normal", text="Patch Game")
         self.open_button.configure(state="normal")
-        self.status_var.set("Done - your mod folder is ready.")
         self.log("")
-        self.log("Patching complete.", "success")
+        if installed:
+            self.status_var.set("Done - installed. Start the game in your emulator, then open the USUM Client.")
+            self.log("Patching complete and installed. Just start the game in your emulator.", "success")
+        else:
+            self.status_var.set("Done - your mod folder is ready (see INSTALL_INSTRUCTIONS.txt inside it).")
+            self.log("Patching complete.", "success")
 
     def _on_failure(self, message: str, crash: bool = False) -> None:
         from tkinter import messagebox
@@ -1262,6 +1577,31 @@ class PatcherWindow:
         self.master.destroy()
 
 
+def _prefs_path() -> Path:
+    """Where the patcher remembers the ROM / emulator folder between seeds."""
+    try:
+        import Utils  # Archipelago's per-user data folder, when running from the Launcher
+
+        return Path(Utils.user_path("usum_patcher.json"))
+    except Exception:
+        return Path.home() / ".usum_patcher.json"
+
+
+def _load_prefs() -> dict:
+    try:
+        data = json.loads(_prefs_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_prefs(prefs: dict) -> None:
+    try:
+        _prefs_path().write_text(json.dumps(prefs, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def _open_in_file_manager(path: Path) -> None:
     import subprocess
 
@@ -1276,7 +1616,7 @@ def _open_in_file_manager(path: Path) -> None:
         pass
 
 
-def run_gui(rom: str = "", patch: str = "", out: str = "", make_zip: bool = False) -> int:
+def run_gui(rom: str = "", patch: str = "", out: str = "", make_zip: bool = False, follower: str = "") -> int:
     """Opens the patcher window and blocks until it is closed."""
     import tkinter as tk
 
@@ -1294,7 +1634,18 @@ def run_gui(rom: str = "", patch: str = "", out: str = "", make_zip: bool = Fals
     except Exception:
         pass
 
-    PatcherWindow(root, rom=rom, patch=patch, out=out, make_zip=make_zip)
+    try:
+        PatcherWindow(root, rom=rom, patch=patch, out=out, make_zip=make_zip, follower=follower)
+    except Exception:
+        # Launcher subprocesses have no visible console, so surface the reason.
+        details = traceback.format_exc()
+        print(details, file=sys.stderr)
+        from tkinter import messagebox
+
+        root.withdraw()
+        messagebox.showerror("USUM Patcher failed to start", details)
+        root.destroy()
+        return 1
     root.mainloop()
     return 0
 
@@ -1340,6 +1691,32 @@ def main(*args) -> int:
     parser.add_argument("--zip", action="store_true", help="Package the output into a .zip.")
     parser.add_argument("--gui", action="store_true", help="Force the graphical patcher.")
     parser.add_argument("--cli", action="store_true", help="Force the text-mode patcher.")
+    parser.add_argument(
+        "--follower-plugin",
+        help="Follower Pokemon plugin (.zip or .3gx downloaded from "
+        f"{follower_plugin_lib.DOWNLOAD_PAGE}); used only when the seed enables follower_pokemon.",
+    )
+    parser.add_argument(
+        "--no-follower-download",
+        action="store_true",
+        help="Never download the official follower plugin; without --follower-plugin a follower seed "
+        "then gets FOLLOWER_PLUGIN_NEEDED.txt instead.",
+    )
+    parser.add_argument(
+        "--install",
+        nargs="?",
+        const="auto",
+        metavar="EMULATOR_FOLDER",
+        help="Also install the mod into an Azahar/Citra/Lime3DS user folder "
+        "(auto-detected when no folder is given).",
+    )
+    parser.add_argument(
+        "--cpu-clock",
+        choices=("keep", "125", "150", "200", "reset"),
+        default="keep",
+        help="With --install: overclock the emulated 3DS CPU for this game to remove its built-in "
+        "slowdown (150 recommended), or reset it to the emulator default.",
+    )
     parsed = parser.parse_args(argv)
 
     patch_arg = parsed.patch or parsed.patch_file
@@ -1363,6 +1740,7 @@ def main(*args) -> int:
                 patch=_clean_input_path(patch_arg) if patch_arg else "",
                 out=_clean_input_path(out_arg) if out_arg else "",
                 make_zip=parsed.zip,
+                follower=_clean_input_path(parsed.follower_plugin) if parsed.follower_plugin else "",
             )
         if not parsed.gui:
             print(
@@ -1403,7 +1781,35 @@ def main(*args) -> int:
 
         print()
         out_root = Path(_clean_input_path(out_arg)).expanduser() if out_arg else None
-        apply_patch(rom_path, patch_path, out_root, make_zip=parsed.zip)
+        follower_path = (
+            Path(_clean_input_path(parsed.follower_plugin)).expanduser() if parsed.follower_plugin else None
+        )
+        install_dir: Path | None = None
+        if parsed.install == "auto":
+            install_dir = emulator_install.find_user_dir()
+            if install_dir is None:
+                raise PatcherError(
+                    "--install could not find an Azahar/Citra/Lime3DS folder. Start the emulator once, "
+                    "or pass the folder explicitly: --install \"<emulator folder>\""
+                )
+        elif parsed.install:
+            install_dir = Path(_clean_input_path(parsed.install)).expanduser()
+        if parsed.cpu_clock == "keep":
+            cpu_clock: int | None = emulator_install.KEEP_CPU_CLOCK
+        elif parsed.cpu_clock == "reset":
+            cpu_clock = None
+        else:
+            cpu_clock = int(parsed.cpu_clock)
+        apply_patch(
+            rom_path,
+            patch_path,
+            out_root,
+            make_zip=parsed.zip,
+            follower_plugin=follower_path,
+            follower_download=False if parsed.no_follower_download else None,
+            install_dir=install_dir,
+            cpu_clock=cpu_clock,
+        )
         return 0
 
     except PatcherError as exc:

@@ -1,135 +1,85 @@
 """
-regions.py
-==========
-Region/location wiring for the Pokemon Ultra Sun/Ultra Moon apworld.
+Region graph.
 
-Models the real Alola island progression as four regions, connected in
-their real story order:
-
-    Menu -> Melemele Island -> Akala Island -> Ula'ula Island -> Poni Island
-
-Every location from locations.py is placed into the region matching its
-real island tag. Entrance access rules (Ride Pager/Kahuna gating) are
-applied separately in rules.py, once every region/entrance exists.
-
-Dexsanity's 807 "Catch <Species>" locations (locations.py's
-DEXSANITY_LOCATION_ISLANDS) are placed the same way, but only when the
-player has the `dexsanity` option enabled - their location ids are always
-reserved (see locations.py), but they're only added to a given seed's
-regions here.
+Menu connects straight to every logical region. Each entrance requires the
+cumulative rides of that region's stage (catalog.STAGE_RIDES); postgame
+regions (stage 9) additionally need the locked "Alola Champion" event from
+the Pokemon League. Individual checks add their own extra ride needs
+(e.g. a Lapras-only islet), so logic follows the real map rather than story
+order alone.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from BaseClasses import Region
+from BaseClasses import CollectionState, LocationProgressType, Region
 
-from .locations import (
-    DEXSANITY_LOCATION_ISLANDS,
-    SEEN_DEXSANITY_LOCATION_ISLANDS,
-    HIDDEN_ITEM_LOCATION_ISLANDS,
-    ISLAND_ORDER,
-    LOCATION_ISLANDS,
-    POKEDEX_GATE_LOCATION_ISLANDS,
-    OVERWORLD_ITEM_LOCATION_ISLANDS,
-    USUMLocation,
-    VIRTUAL_PROGRESSION_LOCATION_ISLANDS,
-    Z_CRYSTAL_LOCATION_ISLANDS,
-)
+from .catalog import EVENT_BY_NAME, GOAL_EVENTS, POSTGAME_STAGE, REGIONS, STAGE_RIDES
+from .items import CHAMPION_EVENT_ITEM, VICTORY_ITEM, USUMItem
+from .locations import USUMLocation, active_locations
 
 if TYPE_CHECKING:
     from . import USUMWorld
 
-ISLAND_REGION_NAMES = {
-    "melemele": "Melemele Island",
-    "akala": "Akala Island",
-    "ulaula": "Ula'ula Island",
-    "poni": "Poni Island",
-}
+MENU = "Menu"
+CHAMPION_EVENT_LOCATION = "Pokemon League - Champion (event)"
+GOAL_EVENT_LOCATION = "Goal (event)"
+LEAGUE_REGION = "Pokemon League"
+
+
+def _rides_rule(player: int, rides: tuple[str, ...], champion: bool = False):
+    rides = tuple(sorted(set(rides)))
+
+    def rule(state: CollectionState) -> bool:
+        return state.has_all(rides, player) and (not champion or state.has(CHAMPION_EVENT_ITEM, player))
+
+    return rule
+
+
+def region_rides(region: str) -> tuple[str, ...]:
+    return STAGE_RIDES[REGIONS[region]]
 
 
 def create_regions(world: "USUMWorld") -> None:
     player = world.player
     multiworld = world.multiworld
-
-    menu = Region("Menu", player, multiworld)
+    menu = Region(MENU, player, multiworld)
     multiworld.regions.append(menu)
 
-    island_regions = {}
-    for island in ISLAND_ORDER:
-        region = Region(ISLAND_REGION_NAMES[island], player, multiworld)
-        island_regions[island] = region
+    regions: dict[str, Region] = {}
+    for name, stage in REGIONS.items():
+        region = Region(name, player, multiworld)
         multiworld.regions.append(region)
+        regions[name] = region
+        menu.connect(region, f"To {name}", _rides_rule(player, STAGE_RIDES[stage], stage >= POSTGAME_STAGE))
 
-    aether = Region("Aether Paradise", player, multiworld)
-    po_town = Region("Po Town", player, multiworld)
-    multiworld.regions += [aether, po_town]
-
-    def destination(name: str, island: str) -> Region:
-        if name in {"TM06 Toxic", "TM29 Psychic"} or name.startswith("Zygarde Cell - Aether Paradise"):
-            return aether
-        if name == "TM36 Sludge Bomb" or name.startswith("Zygarde Cell - Po Town"):
-            return po_town
-        return island_regions[island]
-
-    for name, island in LOCATION_ISLANDS.items():
-        region = destination(name, island)
-        location = USUMLocation(player, name, world.location_name_to_id[name], region)
+    champion_goal = world.options.goal.current_key == "champion"
+    for spec in active_locations(world.options):
+        region = regions[spec.region]
+        location = USUMLocation(player, spec.name, spec.address, region)
+        if spec.extra_rides:
+            location.access_rule = _rides_rule(player, spec.extra_rides)
+        postgame = REGIONS[spec.region] >= POSTGAME_STAGE
+        if spec.excluded or (postgame and champion_goal):
+            location.progress_type = LocationProgressType.EXCLUDED
         region.locations.append(location)
 
-    # Dexsanity: only placed into the world when the player has the option
-    # enabled (see options.py's Dexsanity toggle). The location ids are
-    # always reserved (locations.py's LOCATION_NAME_TO_ID), but they're
-    # only ever added to a given seed's regions/pool here.
-    if world.options.dexsanity:
-        for name, island in DEXSANITY_LOCATION_ISLANDS.items():
-            region = island_regions[island]
-            location = USUMLocation(player, name, world.location_name_to_id[name], region)
-            region.locations.append(location)
+    league = regions[LEAGUE_REGION]
+    champion = USUMLocation(player, CHAMPION_EVENT_LOCATION, None, league)
+    champion.place_locked_item(USUMItem(CHAMPION_EVENT_ITEM, _progression(), None, player))
+    league.locations.append(champion)
 
-    if world.options.seen_dexsanity:
-        for name, island in SEEN_DEXSANITY_LOCATION_ISLANDS.items():
-            region = island_regions[island]
-            region.locations.append(
-                USUMLocation(player, name, world.location_name_to_id[name], region)
-            )
+    goal_event = EVENT_BY_NAME[GOAL_EVENTS[world.options.goal.current_key]]
+    goal_region = regions[goal_event.region]
+    goal = USUMLocation(player, GOAL_EVENT_LOCATION, None, goal_region)
+    if goal_event.extra_rides:
+        goal.access_rule = _rides_rule(player, goal_event.extra_rides)
+    goal.place_locked_item(USUMItem(VICTORY_ITEM, _progression(), None, player))
+    goal_region.locations.append(goal)
 
-    # Virtual Progression Gates: same conditional-placement pattern as
-    # Dexsanity above - only placed into the world when the player has the
-    # `virtual_progression_gates` option enabled (see options.py), even
-    # though their ids are always reserved (locations.py's
-    # LOCATION_NAME_TO_ID).
-    if world.options.virtual_progression_gates:
-        for name, island in VIRTUAL_PROGRESSION_LOCATION_ISLANDS.items():
-            region = island_regions[island]
-            location = USUMLocation(player, name, world.location_name_to_id[name], region)
-            region.locations.append(location)
 
-    if world.options.pokedex_gates:
-        for name, island in POKEDEX_GATE_LOCATION_ISLANDS.items():
-            region = island_regions[island]
-            region.locations.append(USUMLocation(player, name, world.location_name_to_id[name], region))
+def _progression():
+    from BaseClasses import ItemClassification
 
-    if world.options.strict_trial_logic:
-        for name, island in Z_CRYSTAL_LOCATION_ISLANDS.items():
-            region = island_regions[island]
-            region.locations.append(USUMLocation(player, name, world.location_name_to_id[name], region))
-
-    if world.options.randomize_overworld_items:
-        for name, island in OVERWORLD_ITEM_LOCATION_ISLANDS.items():
-            region = island_regions[island]
-            region.locations.append(USUMLocation(player, name, world.location_name_to_id[name], region))
-
-    if world.options.randomize_hidden_items:
-        for name, island in HIDDEN_ITEM_LOCATION_ISLANDS.items():
-            region = island_regions[island]
-            region.locations.append(USUMLocation(player, name, world.location_name_to_id[name], region))
-
-    # Menu -> Melemele -> Akala -> Ula'ula -> Poni, in real story order.
-    menu.connect(island_regions["melemele"], "Start Melemele Trials")
-    island_regions["melemele"].connect(island_regions["akala"], "Sail to Akala Island")
-    island_regions["akala"].connect(island_regions["ulaula"], "Sail to Ula'ula Island")
-    island_regions["ulaula"].connect(island_regions["poni"], "Sail to Poni Island")
-    island_regions["ulaula"].connect(aether, "Access Aether Paradise")
-    island_regions["ulaula"].connect(po_town, "Enter Po Town")
+    return ItemClassification.progression

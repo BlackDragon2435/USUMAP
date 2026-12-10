@@ -25,13 +25,17 @@ That split matters for three reasons:
 ---------------------------------------------------------------------------
 The `.apusum` format
 ---------------------------------------------------------------------------
-Plain UTF-8 JSON (deliberately readable, so a player or a support channel
-can eyeball exactly what a seed is supposed to do):
+A standard Archipelago player container (a zip, see patch_container.py)
+named `AP_<seed>_P<slot>_<name>.apusum`, so the generated multiworld zip can
+be uploaded to archipelago.gg as-is and every player gets a "Download Patch
+File" link on the room page. Inside, `usum_patch.json` is plain UTF-8 JSON
+(deliberately readable, so a player or a support channel can unzip it and
+eyeball exactly what a seed is supposed to do):
 
     {
       "format": "apusum",
       "format_version": 3,
-      "pack_version": "1.4.0",
+      "pack_version": "1.6.0",
       "game": "Pokemon Ultra Sun and Ultra Moon",
       "slot_name": "Ash",
       "seed": 1234567890123,
@@ -69,13 +73,15 @@ enforced live by usum_memory_client.py's memory_poll_loop().
 
 from __future__ import annotations
 
-import json
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import bgm_randomizer, patch_jobs
+from .catalog import PICKUP_BY_LOCATION_ID
 from .field_item_placements import FOREIGN_ITEM, native_field_location_ids
+from .item_labels import PlacementLabel
+from .patch_container import write_patch_container
 from .patch_jobs import PatchConfig
 from .version import APUSUM_FORMAT_VERSION, PACK_VERSION
 
@@ -106,18 +112,32 @@ def _write_patch_file(world: "USUMWorld", output_directory: str) -> Path:
 
     slot_name = world.multiworld.get_file_safe_player_name(world.player)
     placements: dict[int, str] = {}
+    labels: dict[int, PlacementLabel] = {}
     for location in world.multiworld.get_locations(world.player):
         if location.address is None:
             continue
-        if location.item is None:
+        item = location.item
+        if item is None:
             raise ValueError(f"Location {location.name!r} has no placed item at output time.")
-        placements[location.address] = (
-            location.item.name if location.item.player == world.player else FOREIGN_ITEM
-        )
-    manifest = build_manifest(config, slot_name, placements)
+        own = item.player == world.player
+        placements[location.address] = item.name if own else FOREIGN_ITEM
+        if location.address in PICKUP_BY_LOCATION_ID:
+            labels[location.address] = PlacementLabel(
+                item.name,
+                "" if own else world.multiworld.player_name[item.player],
+                "" if own else world.multiworld.game[item.player],
+                int(item.classification),
+            )
+    manifest = build_manifest(config, slot_name, placements, labels)
 
-    out_path = Path(output_directory) / f"{slot_name}_USUM{APUSUM_EXTENSION}"
-    out_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    # AP_<seed>_P<slot>_<name>.apusum: the only naming the Archipelago
+    # website accepts for a world it doesn't have installed.
+    out_path = Path(output_directory) / (
+        world.multiworld.get_out_file_name_base(world.player) + APUSUM_EXTENSION
+    )
+    write_patch_container(
+        out_path, manifest, world.player, world.multiworld.player_name[world.player]
+    )
 
     logging.info(
         f"USUM ({slot_name}): wrote {out_path.name} - "
@@ -130,7 +150,10 @@ def _write_patch_file(world: "USUMWorld", output_directory: str) -> Path:
 
 
 def build_manifest(
-    config: PatchConfig, slot_name: str, placements: dict[int, str] | None = None
+    config: PatchConfig,
+    slot_name: str,
+    placements: dict[int, str] | None = None,
+    labels: dict[int, PlacementLabel] | None = None,
 ) -> dict:
     """
     Serializes a PatchConfig into the `.apusum` manifest dict.
@@ -147,10 +170,11 @@ def build_manifest(
             placements,
             overworld=bool(config.randomize_overworld_items),
             hidden=bool(config.randomize_hidden_items),
+            remote_items=bool(config.remote_items),
         )
     else:
         native_ids = []
-    jobs = patch_jobs.build_jobs(config, placements)
+    jobs = patch_jobs.build_jobs(config, placements, labels)
     options = config.to_dict()
     options.pop("seed", None)
     options.pop("game_version", None)
@@ -166,6 +190,7 @@ def build_manifest(
         "title_id": config.title_id,
         "options": options,
         "placements": {str(key): value for key, value in (placements or {}).items()},
+        "placement_labels": {str(key): label.to_json() for key, label in (labels or {}).items()},
         "native_field_location_ids": native_ids,
         "romfs_files": [
             *[job.romfs_path for job in jobs],

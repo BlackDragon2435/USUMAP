@@ -423,6 +423,49 @@ def randomize_personal_garc(
     return files, rows_changed, qol_summary
 
 
+OFS_TM_BITS = 0x28  # 100 TM compatibility bits (TM01 = bit 0), verified on Mew/Magikarp rows
+TM_COUNT = 100
+TM_COMPATIBILITY_MODES = ("vanilla", "random", "full")
+
+
+def apply_tm_compatibility(files: list[bytes], seed, mode: str) -> tuple[list[bytes], int]:
+    """
+    Rewrite every species row's TM compatibility bits.
+
+    ``random`` gives each TM an independent 50% chance per row; ``full``
+    makes every species compatible with every TM. Uses its own RNG stream
+    so enabling it never shifts the ability/type/stat rolls of a seed.
+    """
+    if mode == "vanilla":
+        return list(files), 0
+    if mode not in TM_COMPATIBILITY_MODES:
+        raise ValueError(f"Unknown TM compatibility mode {mode!r}.")
+    rng = random.Random(f"{seed}:tm_compatibility")
+    out = list(files)
+    changed = 0
+    for index, subfile in enumerate(out):
+        if index == 0 or len(subfile) != PERSONAL_STRUCT_SIZE:
+            continue
+        data = bytearray(subfile)
+        bits = (1 << TM_COUNT) - 1 if mode == "full" else rng.getrandbits(TM_COUNT)
+        current = int.from_bytes(data[OFS_TM_BITS:OFS_TM_BITS + 16], "little")
+        merged = (current & ~((1 << TM_COUNT) - 1)) | bits
+        data[OFS_TM_BITS:OFS_TM_BITS + 16] = merged.to_bytes(16, "little")
+        if bytes(data) != subfile:
+            out[index] = bytes(data)
+            changed += 1
+    return out, changed
+
+
+def species_types(files: list[bytes]) -> dict[int, tuple[int, int]]:
+    """Row index -> (type1, type2) for every per-species Personal row."""
+    return {
+        index: (subfile[OFS_TYPE1], subfile[OFS_TYPE2])
+        for index, subfile in enumerate(files)
+        if len(subfile) == PERSONAL_STRUCT_SIZE
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Randomize the Gen 7 USUM Personal table (abilities, types, and/or base stats), "

@@ -94,6 +94,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import re
 import struct
 from pathlib import Path
 
@@ -123,6 +124,20 @@ STARTER_TEXT_SUBFILE_INDEX_USUM = 39
 GIFTS_SUBFILE_INDEX = 0
 
 STARTER_COUNT = 3
+
+# Base species with a three-stage evolution chain in Generation 7.
+# Branches such as Wurmple and Oddish are eligible; later-generation
+# evolutions (e.g. Obstagoon) are deliberately not included.
+THREE_STAGE_BASE_SPECIES = (
+    1, 4, 7, 10, 13, 16, 29, 32, 41, 43, 60, 63, 66, 69, 74, 81,
+    92, 111, 116, 137, 147, 152, 155, 158, 172, 173, 174, 175,
+    179, 187, 220, 239, 240, 246, 252, 255, 258, 265, 270, 273,
+    280, 287, 293, 298, 304, 328, 355, 363, 371, 374, 387, 390, 393,
+    396, 403, 406, 440, 443, 495, 498, 501, 506, 519, 524,
+    532, 535, 540, 543, 551, 574, 577, 582, 599, 602, 607, 610,
+    633, 650, 653, 656, 661, 664, 669, 679, 704, 722, 725, 728,
+    731, 736, 761, 782,
+)
 
 # Curated species whose vanilla USUM base-stat totals are 250-400. The list
 # intentionally contains only ordinary, base-form Pokémon and no Legendary,
@@ -323,6 +338,28 @@ def choose_early_game_safe_starters(seed: int) -> list[int]:
     return rng.sample(list(EARLY_GAME_SAFE_SPECIES), STARTER_COUNT)
 
 
+def select_starters(seed: int, mode: int, custom: tuple[int, ...],
+                    early_game_safety: bool) -> list[int] | None:
+    """Resolve all three slots once, shared by gift and dialogue patches."""
+    if mode == 0:
+        return None
+    if mode == 3:
+        if len(custom) != STARTER_COUNT or any(
+            type(species) is not int or not 1 <= species <= MAX_VALID_SPECIES_ID
+            for species in custom
+        ):
+            raise ValueError("custom_starters must contain exactly three National Dex IDs in 1..807.")
+        return list(custom)
+    if mode == 2:
+        pool = list(THREE_STAGE_BASE_SPECIES)
+        if early_game_safety:
+            pool = [species for species in pool if species in EARLY_GAME_SAFE_SPECIES]
+        return random.Random(f"{seed}:three_stage_starters").sample(pool, STARTER_COUNT)
+    if mode != 1:
+        raise ValueError(f"Unknown starter mode: {mode!r}")
+    return choose_early_game_safe_starters(seed) if early_game_safety else choose_starters(seed)
+
+
 def randomize_static_garc(
     garc: garc_lib.GARC,
     seed: int,
@@ -377,6 +414,7 @@ def randomize_starter_text_garc(
     allow_duplicates: bool = False,
     forced_species: list[int] | None = None,
     update_dialogue: bool = True,
+    language: str | None = None,
 ) -> tuple[list[bytes], list[int], int]:
     """
     Rewrite USUM's starter-selection StoryText so all three choices display
@@ -389,6 +427,8 @@ def randomize_starter_text_garc(
     banks can set ``update_dialogue=False`` to replace only the three menu
     labels; the English species names are preferable to showing the wrong
     vanilla starters, without replacing localized dialogue with English.
+    When ``language`` names a bank (see ``VANILLA_STARTER_NAMES``), the
+    surrounding Route 1 / Iki Town scene text is synchronized as well.
 
     Returns ``(new_files, chosen_species, strings_changed)``.
     """
@@ -432,7 +472,7 @@ def randomize_starter_text_garc(
                         f"{descriptor_control}"
                     ),
                     confirmation_index: (
-                        f"So, you wanna go with the Pokemon\\n{name}?"
+                        f"So, you wanna go with the Pok\u00e9mon\\n{name}?"
                         f"{confirmation_control}"
                     ),
                 }
@@ -443,6 +483,9 @@ def randomize_starter_text_garc(
                 changed += 1
 
     out_files[STARTER_TEXT_SUBFILE_INDEX_USUM] = gen7_text.save_texts(strings)
+    if language is not None:
+        out_files, scene_changed = patch_starter_scene_text(out_files, chosen, language)
+        changed += scene_changed
     return out_files, chosen, changed
 
 
@@ -453,6 +496,88 @@ def _trailing_control_codes(text: str) -> str:
         return ""
     suffix = text[marker:]
     return suffix if suffix.endswith("]") else ""
+
+
+# ---------------------------------------------------------------------------
+# Route 1 / Iki Town starter-scene dialogue
+# ---------------------------------------------------------------------------
+#
+# StoryText entries (identical layout in every language bank, verified on a
+# real Ultra Moon image) that name or "voice" the three vanilla starters.
+# Each triple lists the entries for starter slots 0, 1 and 2.
+STARTER_SCENE_NAME_ENTRIES: dict[int, tuple[tuple[int, int, int], ...]] = {
+    38: ((11, 13, 15),),                       # Kukui introduces the three Pokemon
+    39: ((1, 2, 3),),                          # descriptions (English is rewritten above)
+    51: ((1, 2, 3), (11, 12, 13)),             # choice labels, "...gazes at you" lines
+}
+STARTER_SCENE_CRY_ENTRIES: dict[int, tuple[tuple[int, int, int], ...]] = {
+    38: ((12, 14, 16),),
+    39: ((4, 5, 6),),
+    51: ((14, 15, 16), (17, 18, 19)),
+}
+# English lines that claim the vanilla starter's type for its slot.
+STARTER_SCENE_TYPED_ENTRIES_EN: dict[int, tuple[int, ...]] = {
+    38: (11, 13, 15),
+    51: (1, 2, 3, 4, 5, 6, 35, 36, 37),
+}
+VANILLA_STARTER_NAMES: dict[str, tuple[str, str, str]] = {
+    "ja_kana": ("モクロー", "ニャビー", "アシマリ"),
+    "ja_kanji": ("モクロー", "ニャビー", "アシマリ"),
+    "en": ("Rowlet", "Litten", "Popplio"),
+    "fr": ("Brindibou", "Flamiaou", "Otaquin"),
+    "it": ("Rowlet", "Litten", "Popplio"),
+    "de": ("Bauz", "Flamiau", "Robball"),
+    "es": ("Rowlet", "Litten", "Popplio"),
+    "ko": ("나몰빼미", "냐오불", "누리공"),
+    "zh_hans": ("木木枭", "火斑喵", "球球海狮"),
+    "zh_hant": ("木木梟", "火斑喵", "球球海獅"),
+}
+_TYPE_BEFORE_POKEMON_EN = re.compile(r"\b(?:Grass|Fire|Water)-type (?=Pok\u00e9mon)")
+_TYPE_EN = re.compile(r"\b(?:Grass|Fire|Water)-type ")
+_CRY_PUNCTUATION = re.compile(r"[.!?\u2026]*$")
+
+
+def patch_starter_scene_text(
+    files: list[bytes], chosen: list[int], language: str,
+) -> tuple[list[bytes], int]:
+    """
+    Replace the vanilla starters' names and cries in the Route 1 / Iki Town
+    scene with the rolled species, and drop English type claims ("the
+    Grass-type Pokemon") that no longer hold. Entries that do not contain the
+    expected vanilla text are left alone, so an unexpected revision or an
+    already-patched bank is never corrupted. Returns (files, entries changed).
+    """
+    vanilla = VANILLA_STARTER_NAMES.get(language)
+    if vanilla is None:
+        return files, 0
+    names = [species_name(species) for species in chosen]
+    out = list(files)
+    changed = 0
+    for member in sorted({*STARTER_SCENE_NAME_ENTRIES, *STARTER_SCENE_CRY_ENTRIES}):
+        if member >= len(out) or not out[member]:
+            continue
+        strings = gen7_text.read_texts(out[member])
+        before = list(strings)
+        for triple in STARTER_SCENE_NAME_ENTRIES.get(member, ()):
+            for slot, index in enumerate(triple):
+                if index < len(strings) and vanilla[slot] in strings[index]:
+                    strings[index] = strings[index].replace(vanilla[slot], names[slot])
+        if language == "en":
+            for index in STARTER_SCENE_TYPED_ENTRIES_EN.get(member, ()):
+                if index < len(strings):
+                    text = _TYPE_BEFORE_POKEMON_EN.sub("", strings[index])
+                    strings[index] = _TYPE_EN.sub("Pok\u00e9mon ", text)
+        for triple in STARTER_SCENE_CRY_ENTRIES.get(member, ()):
+            for slot, index in enumerate(triple):
+                cry = strings[index] if index < len(strings) else ""
+                # Cries are short, variable-free interjections such as "Hoo!" or "Mrr...".
+                if cry and "[" not in cry and len(cry) <= 16 and names[slot] not in cry:
+                    strings[index] = names[slot] + _CRY_PUNCTUATION.search(cry).group(0)
+        diff = sum(1 for old, new in zip(before, strings) if old != new)
+        if diff:
+            out[member] = gen7_text.save_texts(strings)
+            changed += diff
+    return out, changed
 
 
 # ---------------------------------------------------------------------------

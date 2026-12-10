@@ -4,11 +4,8 @@ from unittest.mock import Mock
 from .. import pokedex_seen as client
 from ..patch_jobs import PatchConfig
 from ..rom import build_manifest
-from ..locations import (
-    DEXSANITY_LOCATION_NAMES,
-    LOCATION_NAME_TO_ID,
-    SEEN_DEXSANITY_LOCATION_NAMES,
-)
+from ..catalog import DEX_CAUGHT_LOCATIONS, DEX_SEEN_LOCATIONS, LOCATION_NAME_TO_ID
+
 
 
 class TestSeenDexMemory(unittest.TestCase):
@@ -39,12 +36,9 @@ class TestSeenDexMemory(unittest.TestCase):
                     client.pokedex_seen_bits_contain_species(bytes(560), species_id)
 
     def test_seen_location_ids_are_reserved_after_caught_ids(self) -> None:
-        for species_id in (1, 25, 807):
-            name = SEEN_DEXSANITY_LOCATION_NAMES[species_id - 1]
-            self.assertGreater(
-                LOCATION_NAME_TO_ID[name],
-                LOCATION_NAME_TO_ID[DEXSANITY_LOCATION_NAMES[-1]],
-            )
+        last_caught = max(DEX_CAUGHT_LOCATIONS.values())
+        for name in DEX_SEEN_LOCATIONS:
+            self.assertGreater(LOCATION_NAME_TO_ID[name], last_caught)
 
     def test_seen_option_serializes_and_enables_encounter_job(self) -> None:
         config = PatchConfig(

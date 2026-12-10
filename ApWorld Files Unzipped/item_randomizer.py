@@ -69,7 +69,10 @@ from __future__ import annotations
 import argparse
 import json
 
+from typing import Mapping
+
 from . import garc_lib, gen7_text
+from .item_labels import ItemText
 
 # ---------------------------------------------------------------------------
 # Item struct byte layout (Item6.cs / ItemEditor7.cs)
@@ -133,8 +136,14 @@ AP_PLACEHOLDER_DESCRIPTION = "An anomaly belonging to another world."
 def patch_archipelago_item_text(
     garc: garc_lib.GARC,
     files: list[bytes] | None = None,
+    labels: Mapping[int, ItemText] | None = None,
 ) -> tuple[list[bytes], int]:
-    """Give the inert item-697 shell an Archipelago name and description."""
+    """
+    Give the inert item-697 shell an Archipelago name and description, and
+    every labelled donor item (item ID -> :class:`item_labels.ItemText`) its
+    real multiworld item name. Each text member is decoded and encoded once.
+    Returns the new members and how many text members changed.
+    """
     out = list(garc.files if files is None else files)
     required = (
         ITEM_DESCRIPTION_TEXT_SUBFILE,
@@ -148,38 +157,38 @@ def patch_archipelago_item_text(
             f"members {min(required)}-{max(required)}."
         )
 
-    replacements = {
-        ITEM_DESCRIPTION_TEXT_SUBFILE: AP_PLACEHOLDER_DESCRIPTION,
-        ITEM_NAME_TEXT_SUBFILE: AP_PLACEHOLDER_NAME,
-        ITEM_PLURAL_NAME_TEXT_SUBFILE: f"{AP_PLACEHOLDER_NAME}s",
+    entries: dict[int, ItemText] = {
+        AP_PLACEHOLDER_TEXT_INDEX: ItemText(AP_PLACEHOLDER_NAME, AP_PLACEHOLDER_DESCRIPTION),
+        **(labels or {}),
     }
+    last_index = max(entries)
     changed = 0
-    for subfile_index, replacement in replacements.items():
+    for subfile_index in required:
         strings = gen7_text.read_texts(out[subfile_index])
-        if AP_PLACEHOLDER_TEXT_INDEX >= len(strings):
+        if last_index >= len(strings):
             raise ValueError(
                 f"GameText member {subfile_index} has only {len(strings)} entries; "
-                f"item 697 requires entry {AP_PLACEHOLDER_TEXT_INDEX}."
+                f"item {last_index} requires entry {last_index}."
             )
-        if strings[AP_PLACEHOLDER_TEXT_INDEX] != replacement:
-            strings[AP_PLACEHOLDER_TEXT_INDEX] = replacement
+        touched = False
+        for index, text in entries.items():
+            if subfile_index == ITEM_DESCRIPTION_TEXT_SUBFILE:
+                replacement = text.description
+            elif subfile_index == ITEM_CONTEXT_NAME_TEXT_SUBFILE:
+                # Keep the article/plural control suffix the game appends to item names.
+                original = strings[index]
+                control_start = original.find("[")
+                replacement = text.name + (original[control_start:] if control_start >= 0 else "")
+            elif subfile_index == ITEM_PLURAL_NAME_TEXT_SUBFILE and index == AP_PLACEHOLDER_TEXT_INDEX:
+                replacement = f"{text.name}s"
+            else:
+                replacement = text.name
+            if strings[index] != replacement:
+                strings[index] = replacement
+                touched = True
+        if touched:
             out[subfile_index] = gen7_text.save_texts(strings)
             changed += 1
-
-    strings = gen7_text.read_texts(out[ITEM_CONTEXT_NAME_TEXT_SUBFILE])
-    if AP_PLACEHOLDER_TEXT_INDEX >= len(strings):
-        raise ValueError(
-            f"GameText member {ITEM_CONTEXT_NAME_TEXT_SUBFILE} has only {len(strings)} "
-            f"entries; item 697 requires entry {AP_PLACEHOLDER_TEXT_INDEX}."
-        )
-    original = strings[AP_PLACEHOLDER_TEXT_INDEX]
-    control_start = original.find("[")
-    suffix = original[control_start:] if control_start >= 0 else ""
-    replacement = f"{AP_PLACEHOLDER_NAME}{suffix}"
-    if original != replacement:
-        strings[AP_PLACEHOLDER_TEXT_INDEX] = replacement
-        out[ITEM_CONTEXT_NAME_TEXT_SUBFILE] = gen7_text.save_texts(strings)
-        changed += 1
 
     return out, changed
 

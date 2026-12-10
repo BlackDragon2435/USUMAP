@@ -165,3 +165,34 @@ def species_name(species_id: int) -> str:
     if not 1 <= species_id <= len(NATIONAL_DEX_SPECIES_NAMES):
         raise ValueError(f"species_id out of range (1..{len(NATIONAL_DEX_SPECIES_NAMES)}): {species_id}")
     return NATIONAL_DEX_SPECIES_NAMES[species_id - 1]
+
+
+def _name_key(name: str) -> str:
+    """Case/punctuation-insensitive lookup key ("Mr. Mime" == "mr mime", "Nidoran♀" == "nidoran f")."""
+    name = name.replace("♀", "f").replace("♂", "m")
+    return "".join(ch for ch in name.lower() if ch.isalnum())
+
+
+_SPECIES_ID_BY_KEY: dict[str, int] = {
+    _name_key(name): index for index, name in enumerate(NATIONAL_DEX_SPECIES_NAMES, 1)
+}
+
+
+def species_id(value: int | str) -> int:
+    """A National Dex number from a number, a numeric string, or a species name."""
+    if isinstance(value, bool):
+        raise ValueError(f"Not a Pokemon: {value!r}")
+    if isinstance(value, int):
+        species = value
+    else:
+        text = str(value).strip()
+        if text.isdigit():
+            species = int(text)
+        else:
+            try:
+                return _SPECIES_ID_BY_KEY[_name_key(text)]
+            except KeyError:
+                raise ValueError(f"Unknown Pokemon name: {value!r}") from None
+    if not 1 <= species <= len(NATIONAL_DEX_SPECIES_NAMES):
+        raise ValueError(f"National Dex number out of range (1-807): {value!r}")
+    return species

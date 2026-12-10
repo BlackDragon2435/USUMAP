@@ -90,6 +90,11 @@ import argparse
 import math
 from pathlib import Path
 
+if __package__:
+    from .rom_profiles import EXECUTABLE_QOL_SITES
+else:
+    from rom_profiles import EXECUTABLE_QOL_SITES
+
 # ---------------------------------------------------------------------------
 # pk3DS ShinyRate.cs constants
 # ---------------------------------------------------------------------------
@@ -140,25 +145,6 @@ INSTANT_TEXT_PATCHED = (
 )
 REMOVE_OUTLINES_ORIGINAL = bytes.fromhex("04 20 80 E5")  # STR R2, [R0, #4]
 REMOVE_OUTLINES_PATCHED = bytes.fromhex("00 F0 20 E3")   # NOP
-
-# File offsets in a decompressed code.bin. Gateshark runtime addresses are
-# offset by 0x100000. v1.0 Ultra Moon was additionally verified byte-for-byte
-# against the project's clean dump. v1.1/v1.2 addresses come from Sharkive;
-# Ultra Sun v1.2 instant-text locations follow the version's verified +4
-# US->UM layout difference and remain protected by the original-byte guard.
-EXECUTABLE_QOL_SITES = {
-    "ultra_sun": (
-        ("1.0", (0x2D08FC, 0x2D0058), 0x32E2B8),
-        ("1.1", (0x2D1B54, 0x2D12B0), 0x32FBA0),
-        ("1.2", (0x2D1B58, 0x2D12B4), 0x32FBA4),
-    ),
-    "ultra_moon": (
-        ("1.0", (0x2D08FC, 0x2D0058), 0x32E2B8),
-        ("1.1", (0x2D1B54, 0x2D12B0), 0x32FBA0),
-        ("1.2", (0x2D1B5C, 0x2D12B8), 0x32FBA8),
-    ),
-}
-
 
 def _matches(data: bytes | bytearray, offset: int, expected: bytes) -> bool:
     return 0 <= offset <= len(data) - len(expected) and data[offset:offset + len(expected)] == expected

@@ -1,0 +1,24 @@
+# Game files - never commit these
+*.3ds
+*.cia
+*.cxi
+*.cci
+*.app
+boot9.bin
+seeddb.bin
+
+# Generated seeds, patch output and logs
+*.apusum
+*_LayeredFS/
+logs/
+release/
+output/
+
+# Local Archipelago source checkout used for testing
+Archipelago-main/
+
+# Python / build caches
+__pycache__/
+*.pyc
+.usum-build-*/
+ApWorld Files Unzipped/build/

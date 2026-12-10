@@ -1,125 +1,158 @@
-# Pokémon Ultra Sun and Ultra Moon Setup Guide
+# Pokémon Ultra Sun and Ultra Moon — Archipelago Setup Guide
 
-## What You Need
+This guide takes you from nothing to playing in a multiworld. You do **not** need to unzip, extract or copy any game
+files by hand.
 
-- A legally dumped, clean copy of **Pokémon Ultra Sun** or **Pokémon Ultra Moon** as a `.3ds`, `.cia`, or `.cxi` file.
-  Archipelago cannot provide game files.
-- The current [Archipelago release](https://github.com/ArchipelagoMW/Archipelago/releases) with this USUM APWorld
-  installed.
-- [Azahar](https://azahar-emu.org/) on Windows. The memory client attaches to `azahar.exe` to exchange items and
-  checks with the Archipelago server.
-- The `.apusum` patch file generated for your player slot.
+## What you need
 
-Your game dump must match the version selected in your YAML. An Ultra Moon patch cannot be applied to Ultra Sun, and
-neither patch works with the original Sun or Moon.
+| Thing | Where to get it |
+| --- | --- |
+| Your own **clean** copy of *Pokémon Ultra Sun* or *Ultra Moon* (`.3ds`, `.cia` or `.cxi`, decrypted) | Dump it from your own 3DS cartridge or eShop copy. Nobody can give you this file. |
+| **Archipelago 0.6.8 or newer** | [Archipelago releases](https://github.com/ArchipelagoMW/Archipelago/releases) |
+| **Azahar** emulator (recommended) — or a 3DS with Luma3DS 13+ | [azahar-emu.org](https://azahar-emu.org/) |
+| **USUM.apworld** and the YAML template | [USUMAP releases](https://github.com/BlackDragon2435/USUMAP/releases/latest) |
 
-### Encrypted Dumps
+> Ultra Sun and Ultra Moon are different games. Your YAML's `game_version` must match the copy you own. Original
+> *Sun* / *Moon* (without "Ultra") are not supported.
 
-The patcher can use a decrypted dump directly. If it says that `boot9.bin` or keys are missing, the selected dump is
-encrypted. Decrypt your own dump with GodMode9's **Decrypt file (...)** option, then select the decrypted file. Do not
-download keys or another person's game dump.
+## Step 1 — Install USUMAP (one time)
 
-## Patching
+1. Install Archipelago.
+2. Double-click **`USUM.apworld`**. Archipelago installs it for you.
+   (Manual alternative: copy `USUM.apworld` into the `custom_worlds` folder inside your Archipelago folder.)
+3. Restart the Archipelago Launcher. You should now see **USUM Patcher** and **USUM Client** in it.
 
-1. Start `ArchipelagoLauncher.exe`.
-2. Click **USUM Patcher**.
-3. Click **Select Clean USUM ROM** and choose your clean `.3ds`, `.cia`, or `.cxi`.
-4. Click **Select Archipelago Patch** and choose your slot's `.apusum` file.
-5. Choose an output folder, or leave the suggested location.
-6. Click **Patch Game**.
-7. Wait for the success message. The original game file is opened read-only and is never modified.
+## Step 2 — Make your player YAML
 
-The output contains ready-made `citra` and `luma` folders plus `INSTALL_INSTRUCTIONS.txt`.
+1. Open `Pokemon Ultra Sun and Ultra Moon.yaml` from the release (or click **Generate Template Options** in the
+   Launcher) in any text editor.
+2. Change `name:` to your player name and `game_version:` to `ultra_sun` or `ultra_moon`.
+3. Change any other options you like. Every option has an explanation right above it. Not sure? The files in the
+   `Presets` folder are ready to use:
+   - **First Run (easy)** — random starters and Pokémon of similar strength, double EXP, easier catching.
+   - **Full Chaos** — nearly everything randomized.
+4. Give the YAML to whoever is hosting the multiworld.
 
-### Installing in Azahar
+## Step 3 — Generate and host the multiworld (the host does this)
 
-1. Open Azahar and add your clean game to the game list.
-2. Right-click the game and choose **Open Mods Location**.
-3. Copy the contents of:
-   `citra/load/mods/<title_id>/`
-   from the patcher's output into the folder Azahar opened.
-4. Restart Azahar and launch the game.
+Custom games can't be *generated* on archipelago.gg, but they can be *hosted* there.
 
-Do not copy the outer `citra` folder into the mods location. Copy the contents of the matching Title ID folder so
-`romfs` and, when present, `exefs` are directly inside the game's mod folder.
+1. Put every player's YAML into the `Players` folder inside your Archipelago folder.
+2. In the Launcher click **Generate**. A file named `AP_<numbers>.zip` appears in the `output` folder.
+3. Go to **[archipelago.gg/uploads](https://archipelago.gg/uploads)**, upload that zip **without unzipping it**, and
+   click **Create New Room**.
+4. Share the room link with everyone.
 
-### Installing on Luma3DS
+Each USUM player will find a **Download Patch File** link next to their name on the room page. You don't need to send
+anybody files.
 
-1. Copy the contents of the output's `luma` folder to the `luma` folder on your SD card and allow the `titles` folders
-   to merge.
-2. Hold **SELECT** while booting the console.
-3. Enable **Enable game patching**, save, and launch the game.
+(Hosting on your own PC instead? Click **Host** in the Launcher and pick the zip. Each USUM player's patch is the
+`AP_..._P<number>_<name>.apusum` file inside the zip.)
 
-The included memory client currently connects to Azahar on Windows. Real-hardware play can use the static randomized
-game files, but live Archipelago item delivery requires a supported memory bridge.
+## Step 4 — Patch your game (each player, once per seed)
 
-## Connecting
+1. Open the room page and click **Download Patch File** next to your name. You get a `.apusum` file.
+2. **Double-click the `.apusum` file.** The USUM Patcher opens with it already selected.
+   (If Windows asks which program to use, choose `ArchipelagoLauncher.exe`, or open the Launcher and click
+   **USUM Patcher**.)
+3. Click **Browse…** next to *Clean USUM ROM* and pick your game file. The patcher remembers it for next time.
+4. Leave **Install straight into my emulator** ticked. The patcher finds Azahar by itself.
+5. Leave **Smoothness** on *Smooth – 150% CPU clock (recommended)* (see [Smooth gameplay](#smooth-gameplay)).
+6. Click **Patch Game** and wait (usually well under a minute). Your game file is only read, never changed.
 
-Keep Azahar, the game, and the USUM memory client running while playing.
+That's it — the patched game is installed. When the patcher says "Done", it also shows the server address to connect
+to. Close Azahar first if it was open while patching.
 
-1. Launch the patched game in Azahar and load your save.
-2. Open `usum_memory_client.py` from the Archipelago Launcher component if one is available, or run it from the
-   Archipelago installation:
+**Playing on a real 3DS?** Untick *Install straight into my emulator*, tick *Also package the finished mod into a .zip*,
+then follow [Real 3DS (Luma3DS)](#real-3ds-luma3ds).
 
-   ```text
-   python usum_memory_client.py --connect archipelago.gg:38281
-   ```
+## Step 5 — Set up Azahar (one time)
 
-3. Replace `archipelago.gg:38281` with the address and port shown on your room page.
-4. Enter your slot name and password when the client asks for them.
-5. Wait for both messages:
-   - the client connected to the Archipelago server;
-   - the client located Azahar's FCRAM and Save Data block.
+With **no game running**, open **Emulation → Configure** in Azahar and:
 
-The client must remain open to send checks, receive items, enforce optional progression gates, and use DeathLink. If
-it is closed temporarily, you can keep playing, but Archipelago changes will not synchronize until it reconnects.
+1. **Debug → Enable RPC server**: tick it. The client uses this to know when you are in a battle or menu.
+2. **System → Enable 3GX plugin loader**: tick it if you turned on `follower_pokemon`.
+3. **Graphics**: keep *Use hardware shader* and *Use disk shader cache* ticked (both are on by default).
 
-## PopTracker
+Then add your **clean** game to Azahar's game list (double-click the big empty list and pick the folder with your
+game). The patch is applied automatically when the game starts.
 
-Run `python build_poptracker.py` from the USUM APWorld folder to generate
-`build/USUM-PopTracker-Pack.zip`. Put the ZIP in PopTracker's `packs` folder
-and select **Pokemon Ultra Sun and Ultra Moon Archipelago** when opening a
-tracker. The Alola map appears first: click an island marker (or the Aether
-Paradise/Po Town markers) to see its checks. The top row shows ride abilities
-and roadblocks; the tabs show TMs, Z-Crystals, and other items. The pack includes
-its own map and badges, so no images need to be downloaded separately.
-Connect PopTracker to the same Archipelago room and slot for automatic item
-and check updates. If your seed enables optional checks, rebuild the pack with
-the matching switches (run `python build_poptracker.py --help` to list them).
-Replace an older pack ZIP if it opens to an empty view.
+## Step 6 — Play
 
-### Seen Dexsanity
+1. Start the game in Azahar and load (or start) your save file.
+2. In the Archipelago Launcher click **USUM Client**.
+3. In the box at the top type the room's address (for example `archipelago.gg:38281`) and click **Connect**.
+4. Enter your player name (and the password, if the room has one).
 
-Set `seen_dexsanity: true` in your player YAML to add one **See** check for each of the 807 National Dex species.
-Encountering a Pokémon registers it as seen; you do not need to catch it. Leave `dexsanity: false` if you want
-seen-only checks. Turning both options on creates separate **See** and **Catch** checks for every species.
-Both options enable the Guaranteed Deal for wild encounters. The separate `pokedex_gates` option still requires
-**caught** species for its diploma thresholds. The memory client must stay connected to report seen checks; it
-will pick up previously registered species when it reconnects. If legendary encounters are excluded, the
-Guaranteed Deal only covers eligible species, not all 807.
+Keep the client open while you play. It sends your checks and puts received items into your bag. It always waits
+until you're walking around in the overworld before giving you items, so it can never break a battle or cutscene.
+If you close it, nothing is lost — everything syncs again when you reconnect.
+
+## Smooth gameplay
+
+*Ultra Sun* and *Ultra Moon* lag on a real 3DS too (big towns, double battles, SOS battles). That lag is caused by
+the emulated 3DS processor being too slow, so the fix is the same in every emulator: give it a faster processor.
+
+- The patcher's **Smoothness** setting does this for you, for this game only. *Smooth (150%)* removes almost all
+  slowdown on a normal PC. Use *Very smooth (200%)* on a strong PC, or *Light (125%)* on a laptop.
+- To undo it, patch again with *Reset to the emulator's normal speed*, or in Azahar right-click the game →
+  **Properties** → **Debug** → **CPU Clock Speed** → *Use global clock speed*.
+- If the game still stutters the *first* time you see a new area or attack, that's the shader cache filling up. It
+  goes away after a few minutes of play.
+- On weak PCs, turn off `follower_pokemon`. It draws an extra Pokémon every frame.
+
+No game file is changed by this setting, and it never affects your save.
+
+## Real 3DS (Luma3DS)
+
+1. Patch with *Also package the finished mod into a .zip* ticked (and the install box unticked).
+2. Unzip that zip and copy everything inside its **`luma`** folder into the `luma` folder on your SD card. Let it
+   merge folders.
+3. Hold **SELECT** while turning the 3DS on, enable **Enable game patching**, and press **START** to save.
+4. Follower Pokémon: open the Rosalina menu (**L + ↓ + SELECT**) → **Plugin Loader** → enable.
+
+Connecting a real 3DS to the client is experimental:
+open Rosalina → **Debugger options** → **Enable debugger**, note the port shown under **Process list** for the game,
+then start the client from a terminal with
+`ArchipelagoLauncher.exe "USUM Client" -- --transport gdb --gdb-host <3DS IP> --gdb-port <port>`.
+
+## Options worth knowing about
+
+- **Starters** — `custom` lets you choose three Pokémon by name, e.g.
+  `custom_starters: [Squirtle, Charmander, Bulbasaur]`.
+- **Dexsanity** — `caught`, `seen` or `both` adds one check per Pokédex entry. They are all logically postgame.
+- **Remote Items** — on: your own items are also sent through the server (good for async play).
+- **Follower Pokémon** — the patcher downloads the community *Gen VII Field Follower* plugin automatically and
+  checks it against a pinned fingerprint. Press **SELECT** in game for its menu.
+- **DeathLink** — when your whole party faints, everyone with DeathLink dies too, and vice versa.
+
+The starter cutscene shows your rolled starters when they are Alola starters. Other species keep the original model
+*during that one cutscene only* (the game has no field models for them); the Pokémon you receive is always the
+randomized one.
+
+## Client commands
+
+| Command | What it does |
+| --- | --- |
+| `/state` | Shows whether items are being held and why (battle, menu, …). |
+| `/calibrate overworld` (and `menu`, `dialogue`, `cutscene`) | Optional: teaches the client what those screens look like. Run each twice while that screen is showing. |
+| `/forcewrite` | Gives held items now if the client wrongly thinks you're still in a battle. |
+| `/resync <n>` | Gives items from number *n* again — use after loading an older save. |
+| `/rebind` | Use only if you deliberately started a new save file for this slot. |
 
 ## Troubleshooting
 
-- **Wrong game warning:** Select the exact Ultra version named by the `.apusum` patch.
-- **Patcher version warning:** Update the APWorld/Archipelago installation and regenerate or repatch with matching
-  versions. Do not bypass this check.
-- **Missing `pyctr`:** Follow the command shown by the patcher. A frozen Archipelago install has its own private Python,
-  so installing into an unrelated system Python does not fix it.
-- **Client cannot find Azahar:** Use the Windows Azahar build named `azahar.exe`, launch the game first, and load a save.
-- **Items are not arriving:** Confirm the client is connected to the correct room and slot and has located the Save
-  Data block.
-- **Game behaves as if unmodified:** Reopen the game's Mods Location and verify `romfs` is directly inside the Title ID
-  mod folder.
+| Problem | Fix |
+| --- | --- |
+| Double-clicking the `.apusum` does nothing | Open the Launcher, click **USUM Patcher**, and pick the file with *Browse…*. |
+| "This patch is for Ultra Sun/Ultra Moon" | Your YAML's `game_version` doesn't match your game. Pick the other game file (or regenerate). |
+| "boot9.bin" or "keys" error | Your dump is encrypted. Decrypt it with GodMode9 (**Decrypt file**) and use that copy. |
+| "pyctr library is required" / "not allowed to read" | Follow the one-line fix the patcher shows (usually an `icacls` command run as Administrator), then restart the Launcher. |
+| Game looks unrandomized | Close Azahar fully and start it again. If it persists, patch again with the install box ticked. |
+| Items aren't arriving | Type `/state` in the client. "held" means it's waiting for you to leave a battle/menu. Check you connected to the right room and slot. |
+| Follower doesn't show | Enable the **3GX plugin loader** (Step 5) and restart Azahar. |
+| Lag | See [Smooth gameplay](#smooth-gameplay). |
 
-Always keep an unmodified backup of your legally dumped game and normal save backups.
-# Field pickups
+Always keep a backup of your clean game file and of your save data.
 
-When Overworld or Hidden Item checks are enabled, the seed records the actual
-filled Archipelago placements. A locally owned Pokémon bag item (including
-TMs, Z-Crystals and supported key items) appears as the real item when picked
-up, with its normal name, description and model. Items from another game, and
-virtual USUM unlocks without a physical bag item, appear as **Archipelago
-Item**; the memory client delivers their actual effects after the check reaches
-the server. Keep the client connected for remote items and progression.
-Offline local pickups are reconciled when you reconnect. Use the matching
-patcher version for each `.apusum` seed.
+Report bugs at <https://github.com/BlackDragon2435/USUMAP/issues>.

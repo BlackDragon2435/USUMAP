@@ -1,50 +1,67 @@
-"""Translate placed Archipelago items into safe in-game field pickup IDs."""
+"""Translate filled Archipelago placements into in-game field pickup item IDs."""
 
 from __future__ import annotations
 
-from .item_catalog import (
-    DEXSANITY_FILLER_GAME_ITEM_IDS,
-    KEY_ITEM_GAME_ITEM_IDS,
-    TM_GAME_ITEM_IDS,
-    TYPE_Z_CRYSTAL_GAME_ITEM_IDS,
-)
-from .randomize_overworld_items import HIDDEN_PICKUPS, OVERWORLD_PICKUPS
+from .catalog import ITEM_NAME_TO_ID, PICKUPS, game_item_of
 
 FOREIGN_ITEM = "Foreign Item"
-VIRTUAL_ITEM = "Archipelago Item"
-NATIVE_ITEM_IDS = {
-    **TM_GAME_ITEM_IDS,
-    **KEY_ITEM_GAME_ITEM_IDS,
-    **DEXSANITY_FILLER_GAME_ITEM_IDS,
-    **TYPE_Z_CRYSTAL_GAME_ITEM_IDS,
-}
-FIELD_LOCATION_BASE_ID = 3_891_167
-OVERWORLD_ITEM_LOCATION_NAMES = [pickup.name for pickup in OVERWORLD_PICKUPS]
-HIDDEN_ITEM_LOCATION_NAMES = [pickup.name for pickup in HIDDEN_PICKUPS]
-FIELD_LOCATION_NAMES = OVERWORLD_ITEM_LOCATION_NAMES + HIDDEN_ITEM_LOCATION_NAMES
-FIELD_LOCATION_NAME_TO_ID = {
-    name: FIELD_LOCATION_BASE_ID + index for index, name in enumerate(FIELD_LOCATION_NAMES)
-}
-FIELD_LOCATION_ID_TO_NAME = {address: name for name, address in FIELD_LOCATION_NAME_TO_ID.items()}
-FIELD_LOCATION_IDS = set(FIELD_LOCATION_ID_TO_NAME)
+
+
+def selected_pickups(*, overworld: bool, hidden: bool):
+    return [p for p in PICKUPS if (hidden if p.hidden else overworld)]
 
 
 def game_item_id(item_name: str) -> int | None:
-    return NATIVE_ITEM_IDS.get(item_name)
+    """In-game item id for one of this world's own bag items, else None."""
+    item_id = ITEM_NAME_TO_ID.get(item_name)
+    return None if item_id is None else game_item_of(item_id)
+
+
+def native_pickup_item(pickup, placements: dict[int, str], *, remote_items: bool) -> int | None:
+    """
+    In-game item the pickup ball hands out directly, or None for the shell item.
+
+    TM balls stay native even with ``remote_items``: they are locked to their
+    own TMs, so the client must not deliver them a second time.
+    """
+    if remote_items and not pickup.is_tm:
+        return None
+    return game_item_id(placements[pickup.location_id])
 
 
 def native_field_location_ids(
-    placements: dict[int, str], *, overworld: bool, hidden: bool
+    placements: dict[int, str], *, overworld: bool, hidden: bool, remote_items: bool = False
 ) -> list[int]:
-    selected = (
-        (OVERWORLD_ITEM_LOCATION_NAMES if overworld else [])
-        + (HIDDEN_ITEM_LOCATION_NAMES if hidden else [])
-    )
-    missing = [name for name in selected if FIELD_LOCATION_NAME_TO_ID[name] not in placements]
+    """
+    Pickup locations whose ball will hand out the real item natively.
+
+    Everything else (rides, traps, other players' items, or every non-TM item
+    when ``remote_items`` is on) becomes an Archipelago shell item and is
+    granted by the client instead.
+    """
+    selected = selected_pickups(overworld=overworld, hidden=hidden)
+    missing = [p.name for p in selected if p.location_id not in placements]
     if missing:
         raise ValueError(f"Missing filled placement for field check {missing[0]!r}.")
-    return [FIELD_LOCATION_NAME_TO_ID[name] for name in selected
-            if game_item_id(placements[FIELD_LOCATION_NAME_TO_ID[name]]) is not None]
+    return [
+        p.location_id for p in selected
+        if native_pickup_item(p, placements, remote_items=remote_items) is not None
+    ]
+
+
+def native_ids_match(
+    recorded: object, placements: dict[int, str], *, overworld: bool, hidden: bool, remote_items: bool,
+) -> bool:
+    """
+    Whether a manifest's ``native_field_location_ids`` matches its placements.
+
+    Patches generated before TM balls were counted as native under
+    ``remote_items`` recorded an empty list; those stay valid.
+    """
+    expected = native_field_location_ids(
+        placements, overworld=overworld, hidden=hidden, remote_items=remote_items,
+    )
+    return recorded == expected or (remote_items and recorded == [])
 
 
 def parse_placements(raw: object, *, overworld: bool, hidden: bool) -> dict[int, str]:
@@ -54,9 +71,6 @@ def parse_placements(raw: object, *, overworld: bool, hidden: bool) -> dict[int,
     for key, name in raw.items():
         if not isinstance(key, str) or not key.isdecimal() or not isinstance(name, str) or not name:
             raise ValueError(f"Invalid item placement at {key!r} in the .apusum manifest.")
-        address = int(key)
-        if address in placements:
-            raise ValueError(f"Duplicate item placement for location {address}.")
-        placements[address] = name
+        placements[int(key)] = name
     native_field_location_ids(placements, overworld=overworld, hidden=hidden)
     return placements

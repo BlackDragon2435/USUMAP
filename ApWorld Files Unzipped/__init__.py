@@ -1,142 +1,68 @@
 """
-__init__.py
-=============
-Archipelago APWorld definition for Pokemon Ultra Sun and Ultra Moon.
+Archipelago world for Pokemon Ultra Sun and Ultra Moon.
 
-This world does not implement its own ROM/GARC parsing logic - it wraps the
-standalone randomizer scripts already developed and validated against real
-dumped Ultra Sun/Ultra Moon GARC files.
+Generation touches no game data. rom.py writes a data-free ``.apusum``
+manifest (seed, options, filled placements) and the player runs
+usum_patcher.py against their own clean dump to build a LayeredFS mod.
 
-Generation itself touches NO game data: rom.py writes a small, data-free
-`.apusum` manifest (seed + option values), and the player runs
-usum_patcher.py locally to reproduce the patched GARCs from their own
-clean .3ds/.cia. See rom.py and patch_jobs.py for that split.
-
-PACKAGING NOTE: this file expects all of the following to sit directly
-alongside it in this same apworld package directory (i.e.
-`worlds/usum_archipelago/garc_lib.py`, `worlds/usum_archipelago/
-randomize_encounters.py`, etc.), so they can be imported with plain
-relative imports. Copy them in from `3_APWorld_Generator` before packaging:
-
-    garc_lib.py, randomize_encounters.py, trainer_randomizer.py,
-    randomize_overworld_items.py, item_randomizer.py,
-    evolution_randomizer.py, mega_randomizer.py,
-    personal_randomizer.py, randomize_starters.py, totem_randomizer.py,
-    bgm_randomizer.py, shiny_patcher.py, patch_jobs.py, version.py,
-    usum_patcher.py, requirements.txt, docs/setup_en.md
-
----------------------------------------------------------------------------
 Module layout
----------------------------------------------------------------------------
-options.py       - the randomizer toggles + game_version/legendary-gate,
-                   plus the Quality of Life sliders
-host_settings.py - optional host.yaml paths (no longer needed to generate)
-items.py         - real item table (100 TMs, 11 Key Items, Zygarde Cell filler,
-                   5 Dexsanity filler items)
-locations.py     - real location table (TM/Key Item/Zygarde Cell pickups,
-                   plus 807 optional Dexsanity "Catch <Species>" checks)
-regions.py       - create_regions() wiring (Melemele/Akala/Ula'ula/Poni)
-rules.py         - set_rules() wiring (Ride ability/Kahuna progression gating)
-patch_jobs.py    - world-free "what does this seed change" job builder,
-                   shared by the generator and the client patcher
-rom.py           - generate_output(): writes the slot's .apusum patch file
-usum_patcher.py  - the player-facing client patcher (reads a raw .3ds/.cia
-                   via pyctr and emits a LayeredFS mod folder), including
-                   the Tk GUI behind the Launcher's "USUM Patcher" button
+-------------
+catalog.py       single source of truth: ids, regions, pickups, events, goals
+options.py       YAML options; SLOT_DATA_OPTION_NAMES is derived from it
+items.py         item classes and classification
+locations.py     ``active_locations`` decides which checks exist
+regions.py       stage-gated region graph, champion and goal events
+rules.py         completion condition
+patch_jobs.py    world-free job builder shared by generator and patcher
+rom.py           writes the ``.apusum`` file
+usum_patcher.py  player-facing patcher (CLI + Tk GUI)
+client_logic.py  pure save-memory logic used by the client (unit-tested)
+usum_memory_client.py  live multiworld client (Azahar via pymem)
 
----------------------------------------------------------------------------
-Item & location pool
----------------------------------------------------------------------------
-items.py/locations.py define real Gen 7 checks grounded in verified Alola
-map/item data (see their module docstrings for sources): all 100 TMs, the
-real single Ride Pager Key Item plus its 7 flag-gated ride ability unlocks
-and 3 other Key Items, and 95 Zygarde Cell/Totem Sticker pickups, each
-placed into one of the four island regions and gated by real ride
-ability/Kahuna-trial progression logic in rules.py. When the `dexsanity`
-option is enabled, 807 additional "Catch <Species>" locations (real
-National Dex #1-807, see pokemon_species.py) are added to the pool too,
-filled round-robin with 5 Dexsanity filler items (Poke/Great/Ultra Ball,
-Rare Candy, Max Potion) so the pool stays exactly 1 item per location.
-When the `virtual_progression_gates` option is enabled, 15 additional
-Archipelago-only logic locations/items (4 Kahuna Medallions, 7 Trial
-Captain Emblems, 4 Elite Four Tickets) are added to the pool too, each
-gating island entrances/completion in rules.py alongside the real ride
-abilities.
+Item pool
+---------
+Every enabled pickup contributes its vanilla item; events, gifts, stickers
+and Dexsanity contribute weighted filler. The 7 ride unlocks replace filler
+(or, if the pool has too little, non-TM pickup items). TM balls are locked
+to a shuffled permutation of their own vanilla TMs, because TM-ball records
+are only verified to work with TMs. Traps replace generated filler.
 """
 
 from __future__ import annotations
 
 from typing import ClassVar
 
-from BaseClasses import Item
-from worlds.AutoWorld import World
+from BaseClasses import ItemClassification, Tutorial
+from worlds.AutoWorld import WebWorld, World
 
-from .host_settings import USUMSettings
-from .items import (
-    DEXSANITY_FILLER_ITEM_NAMES,
+from .catalog import (
+    FILLER_GAME_ITEMS,
+    GAME_NAME,
     ITEM_NAME_TO_ID,
-    POKEDEX_DIPLOMA_NAMES,
-    RIDE_ABILITY_ITEM_NAMES,
-    ROADBLOCK_ITEM_NAMES,
-    TM_ITEM_NAMES,
-    TRAP_ITEM_NAMES,
-    TYPE_Z_CRYSTAL_NAMES,
-    USUMItem,
-    ZYGARDE_CELL_ITEM_NAME,
-    item_classification,
-)
-from .locations import (
-    DEXSANITY_LOCATION_ISLANDS,
-    DEXSANITY_LOCATION_NAMES,
-    SEEN_DEXSANITY_LOCATION_ISLANDS,
-    SEEN_DEXSANITY_LOCATION_NAMES,
-    HIDDEN_ITEM_LOCATION_ISLANDS,
-    HIDDEN_ITEM_LOCATION_NAMES,
-    KAHUNA_LOCATIONS,
-    LOCATION_DEFAULT_ITEM,
-    LOCATION_ISLANDS,
     LOCATION_NAME_TO_ID,
-    LOCATION_TABLE,
-    OVERWORLD_ITEM_LOCATION_ISLANDS,
-    OVERWORLD_ITEM_LOCATION_NAMES,
-    POKEDEX_GATE_LOCATION_ISLANDS,
-    POKEDEX_GATE_LOCATION_NAMES,
-    TRIAL_CAPTAIN_LOCATIONS,
-    VIRTUAL_PROGRESSION_LOCATION_NAMES,
-    VIRTUAL_PROGRESSION_LOCATION_ISLANDS,
-    Z_CRYSTAL_LOCATION_ISLANDS,
-    Z_CRYSTAL_LOCATION_NAMES,
-    ZYGARDE_CELL_LOCATIONS,
+    RIDE_NAMES,
+    TRAP_NAMES,
+    game_item_name,
 )
-from .options import SLOT_DATA_OPTION_NAMES, USUMOptions
+from .host_settings import USUMSettings
+from .items import ITEM_NAME_GROUPS, USUMItem, item_classification
+from .locations import active_locations, location_name_groups
+from .options import OPTION_GROUPS, SLOT_DATA_OPTION_NAMES, USUMOptions
 from .regions import create_regions
 from .rom import generate_output as _rom_generate_output
 from .rules import set_rules as _rules_set_rules
 
-# ---------------------------------------------------------------------------
-# Archipelago Launcher registration
-# ---------------------------------------------------------------------------
-# Adds a "USUM Patcher" button to the Launcher so players never need a
-# terminal, and registers `.apusum` with the Launcher's "Open Patch" flow
-# (and the file associations the installer creates) so double-clicking a
-# generated patch opens the patcher with that file already filled in.
-
 
 def launch_patcher(*args: str) -> None:
-    """
-    Entry point for the Launcher button.
-
-    The import is deliberately deferred to call time rather than done at
-    module scope: this module is imported for *every* generation and by the
-    Launcher just to build its button list, and there is no reason to pull
-    tkinter (or, transitively, the patcher's pyctr dependency) into those
-    processes. A player without tkinter installed can still generate games.
-
-    `*args` matches the Component contract - the Kivy Launcher calls
-    `func()` with nothing, while the CLI and patch-file paths forward the
-    remaining arguments (such as the .apusum path) straight through.
-    """
+    """Launcher entry point; the import is deferred so generation never loads tkinter/pyctr."""
     from .usum_patcher import main
+
+    main(*args)
+
+
+def launch_client(*args: str) -> None:
+    """Launcher entry point for the Azahar memory client (needs pymem)."""
+    from .usum_memory_client import main
 
     main(*args)
 
@@ -145,19 +71,26 @@ def _register_launcher_component() -> None:
     try:
         from worlds.LauncherComponents import Component, SuffixIdentifier, Type, components, launch
     except ImportError:
-        # Older Archipelago cores predate LauncherComponents; the world
-        # still generates fine, players just use the patcher directly.
         return
 
     if any(component.display_name == "USUM Patcher" for component in components):
         return
 
     def launch_component(*args: str) -> None:
-        # `launch()` runs the patcher in a subprocess when the Kivy GUI is
-        # up, which keeps the Tk window from fighting Kivy for the main
-        # thread's event loop, and calls it inline in CLI mode.
         launch(launch_patcher, name="USUM Patcher", args=args)
 
+    def launch_client_component(*args: str) -> None:
+        launch(launch_client, name="USUM Client", args=args)
+
+    components.append(
+        Component(
+            "USUM Client",
+            func=launch_client_component,
+            component_type=Type.CLIENT,
+            description="Connect Ultra Sun/Ultra Moon running in Azahar to an Archipelago server.",
+            game_name=GAME_NAME,
+        )
+    )
     components.append(
         Component(
             "USUM Patcher",
@@ -165,34 +98,77 @@ def _register_launcher_component() -> None:
             component_type=Type.TOOL,
             description="Turn your clean Ultra Sun/Ultra Moon .3ds or .cia into a LayeredFS mod folder.",
             file_identifier=SuffixIdentifier(".apusum"),
-            game_name="Pokemon Ultra Sun and Ultra Moon",
+            game_name=GAME_NAME,
         )
     )
 
 
 _register_launcher_component()
 
-_ALL_LOCATION_ISLANDS = {
-    **LOCATION_ISLANDS,
-    **DEXSANITY_LOCATION_ISLANDS,
-    **SEEN_DEXSANITY_LOCATION_ISLANDS,
-    **VIRTUAL_PROGRESSION_LOCATION_ISLANDS,
-    **POKEDEX_GATE_LOCATION_ISLANDS,
-    **Z_CRYSTAL_LOCATION_ISLANDS,
-    **OVERWORLD_ITEM_LOCATION_ISLANDS,
-    **HIDDEN_ITEM_LOCATION_ISLANDS,
-}
+_FILLER_NAMES = [game_item_name(gid) for gid, _ in FILLER_GAME_ITEMS]
+_FILLER_WEIGHTS = [weight for _, weight in FILLER_GAME_ITEMS]
+
+
+class USUMWeb(WebWorld):
+    theme = "jungle"
+    option_groups = OPTION_GROUPS
+    options_presets = {
+        "First Run (easy)": {
+            "goal": "champion",
+            "randomize_starters": "randomized",
+            "randomize_encounters": "bst",
+            "randomize_trainers": "similar_strength",
+            "randomize_totems": "totems_only",
+            "exp_yield_multiplier": 200,
+            "minimum_catch_rate": 90,
+            "base_friendship_boost": "high",
+            "instant_text": True,
+            "wealth_management": "rich_start",
+        },
+        "Full Chaos": {
+            "randomize_starters": "randomized",
+            "early_game_safety": False,
+            "randomize_encounters": "randomized",
+            "randomize_static_encounters": "any",
+            "randomize_gifts": True,
+            "randomize_trainers": "randomized",
+            "randomize_totems": "totems_and_allies",
+            "totem_scaling": "chaotic",
+            "randomize_personal": True,
+            "randomize_abilities": "randomized",
+            "randomize_learnsets": True,
+            "tm_compatibility": "randomized",
+            "randomize_evolutions": "randomized",
+            "randomize_megas": True,
+            "randomize_shops": True,
+            "randomize_bgm": True,
+            "trap_chance": 20,
+            "instant_text": True,
+        },
+    }
+    bug_report_page = "https://github.com/BlackDragon2435/USUMAP/issues"
+    tutorials = [
+        Tutorial(
+            "Multiworld Setup Guide",
+            "Install USUMAP, patch your own copy of the game, and connect it to a multiworld.",
+            "English",
+            "setup_en.md",
+            "setup/en",
+            ["Ash"],
+        )
+    ]
 
 
 class USUMWorld(World):
     """
-    Pokemon Ultra Sun and Pokemon Ultra Moon, patched via direct GARC
-    manipulation (species/trainer/item/evolution/mega/personal-data
-    randomization) and delivered as a Citra/Azahar LayeredFS mod.
+    Pokemon Ultra Sun and Ultra Moon: explore Alola with ride-pager logic,
+    randomized Pokemon, trainers, items and shops, delivered as a
+    Citra/Azahar/Luma3DS LayeredFS mod.
     """
 
-    game = "Pokemon Ultra Sun and Ultra Moon"
+    game = GAME_NAME
     author: str = "Ash"
+    web = USUMWeb()
 
     options_dataclass = USUMOptions
     options: USUMOptions
@@ -200,84 +176,63 @@ class USUMWorld(World):
 
     item_name_to_id = ITEM_NAME_TO_ID
     location_name_to_id = LOCATION_NAME_TO_ID
-    item_name_groups = {
-        "TMs": set(TM_ITEM_NAMES),
-        "Ride Abilities": set(RIDE_ABILITY_ITEM_NAMES),
-        "Z-Crystals": set(TYPE_Z_CRYSTAL_NAMES),
-        "Traps": set(TRAP_ITEM_NAMES),
-        "Pokedex Diplomas": set(POKEDEX_DIPLOMA_NAMES),
-    }
-    location_name_groups = {
-        "Zygarde Cells": {entry[0] for entry in ZYGARDE_CELL_LOCATIONS},
-        "Pokedex Gates": set(POKEDEX_GATE_LOCATION_NAMES),
-        "Island Trials": {
-            entry[0] for entry in (*KAHUNA_LOCATIONS, *TRIAL_CAPTAIN_LOCATIONS)
-        },
-        "Melemele Checks": {
-            name for name, island in _ALL_LOCATION_ISLANDS.items() if island == "melemele"
-        },
-        "Akala Checks": {
-            name for name, island in _ALL_LOCATION_ISLANDS.items() if island == "akala"
-        },
-        "Ula'ula Checks": {
-            name for name, island in _ALL_LOCATION_ISLANDS.items() if island == "ulaula"
-        },
-        "Poni Checks": {
-            name for name, island in _ALL_LOCATION_ISLANDS.items() if island == "poni"
-        },
-        "Overworld Items": set(OVERWORLD_ITEM_LOCATION_NAMES),
-        "Hidden Items": set(HIDDEN_ITEM_LOCATION_NAMES),
-        "Seen Dexsanity": set(SEEN_DEXSANITY_LOCATION_NAMES),
-        "Caught Dexsanity": set(DEXSANITY_LOCATION_NAMES),
-    }
+    item_name_groups = ITEM_NAME_GROUPS
+    location_name_groups = location_name_groups()
 
-    # ---- required World "steps" -----------------------------------------
+    def generate_early(self) -> None:
+        from .randomize_starters import select_starters
+
+        select_starters(
+            0, self.options.randomize_starters.value,
+            self.options.custom_starters.species_ids()
+            if self.options.randomize_starters == self.options.randomize_starters.option_custom
+            else (),
+            bool(self.options.early_game_safety),
+        )
 
     def create_regions(self) -> None:
         create_regions(self)
 
-    def create_item(self, name: str) -> Item:
+    def create_item(self, name: str) -> USUMItem:
         return USUMItem(name, item_classification(name), self.item_name_to_id[name], self.player)
 
+    def get_filler_item_name(self) -> str:
+        return self.random.choices(_FILLER_NAMES, _FILLER_WEIGHTS)[0]
+
     def create_items(self) -> None:
-        location_names = list(LOCATION_TABLE)
-        if self.options.dexsanity:
-            location_names += DEXSANITY_LOCATION_NAMES
-        if self.options.seen_dexsanity:
-            location_names += SEEN_DEXSANITY_LOCATION_NAMES
-        if self.options.virtual_progression_gates:
-            location_names += VIRTUAL_PROGRESSION_LOCATION_NAMES
-        if self.options.pokedex_gates:
-            for location_name in POKEDEX_GATE_LOCATION_NAMES:
-                diploma_name = LOCATION_DEFAULT_ITEM[location_name]
-                self.multiworld.get_location(location_name, self.player).place_locked_item(
-                    self.create_item(diploma_name)
-                )
-        if self.options.strict_trial_logic:
-            location_names += Z_CRYSTAL_LOCATION_NAMES
-        if self.options.randomize_overworld_items:
-            location_names += OVERWORLD_ITEM_LOCATION_NAMES
-        if self.options.randomize_hidden_items:
-            location_names += HIDDEN_ITEM_LOCATION_NAMES
+        specs = active_locations(self.options)
 
-        item_names = [LOCATION_DEFAULT_ITEM[location_name] for location_name in location_names]
+        # TM balls: locked to a permutation of their own vanilla TMs.
+        tm_specs = [spec for spec in specs if spec.tm]
+        tms = [spec.vanilla_item for spec in tm_specs]
+        self.random.shuffle(tms)
+        for spec, tm in zip(tm_specs, tms):
+            location = self.multiworld.get_location(spec.name, self.player)
+            location.place_locked_item(self.create_item(tm))
 
-        # Add the two mandatory roadblocks without changing pool size by
-        # replacing ordinary Zygarde Cell filler slots.
-        for roadblock in ROADBLOCK_ITEM_NAMES:
-            index = item_names.index(ZYGARDE_CELL_ITEM_NAME)
-            item_names[index] = roadblock
+        vanilla = [spec.vanilla_item for spec in specs if not spec.tm and spec.vanilla_item]
+        generated = [self.get_filler_item_name() for spec in specs if not spec.tm and not spec.vanilla_item]
+
+        # Rides replace generated filler first, then the least valuable pickup items.
+        rides = list(RIDE_NAMES)
+        while rides and generated:
+            generated.pop()
+            rides.pop()
+        if rides:
+            vanilla.sort(key=lambda name: item_classification(name) != ItemClassification.filler)
+            if len(vanilla) < len(rides):
+                raise RuntimeError("USUM: not enough locations for the 7 ride unlocks.")
+            del vanilla[: len(rides)]
 
         trap_chance = int(self.options.trap_chance.value)
-        eligible_fillers = {ZYGARDE_CELL_ITEM_NAME, *DEXSANITY_FILLER_ITEM_NAMES}
-        for index, name in enumerate(item_names):
-            if name in eligible_fillers and self.random.randrange(100) < trap_chance:
-                item_names[index] = self.random.choice(TRAP_ITEM_NAMES)
+        generated = [
+            self.random.choice(TRAP_NAMES) if self.random.randrange(100) < trap_chance else name
+            for name in generated
+        ]
 
-        self.multiworld.itempool += [self.create_item(name) for name in item_names]
-
-    def get_filler_item_name(self) -> str:
-        return ZYGARDE_CELL_ITEM_NAME
+        self.multiworld.itempool += [
+            self.create_item(name) for name in (*RIDE_NAMES, *vanilla, *generated)
+        ]
 
     def set_rules(self) -> None:
         _rules_set_rules(self)
@@ -297,10 +252,10 @@ class USUMWorld(World):
             placements,
             overworld=bool(self.options.randomize_overworld_items),
             hidden=bool(self.options.randomize_hidden_items),
+            remote_items=bool(self.options.remote_items),
         )
+        data["goal"] = self.options.goal.current_key
         return data
-
-    # ---- output generation -------------------------------------------------
 
     def generate_output(self, output_directory: str) -> None:
         _rom_generate_output(self, output_directory)

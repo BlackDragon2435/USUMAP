@@ -1,0 +1,25 @@
+Author: USUMAP contributors
+
+Version: # Plugin version
+    Major: 0
+    Minor: 1
+    Revision: 0
+
+Targets: # Low title IDs: Ultra Sun, Ultra Moon
+    - 0x001B5000
+    - 0x001B5100
+
+Title: USUM Follower
+
+Summary: Follower Pokemon runtime for Pokemon Ultra Sun / Ultra Moon (USUMAP)
+
+Description: |
+  Tracks the lead Pokemon of your party for a follower.
+  Diagnostics only until the field-engine hooks are mapped;
+  see follower_plugin_src/README.md.
+
+Compatibility: Any
+
+MemorySize: 2MiB
+
+UsePrivateMemory: false

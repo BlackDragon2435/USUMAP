@@ -17,6 +17,8 @@ itself imports from.
 
 from __future__ import annotations
 
+import typing
+
 import settings
 
 
@@ -49,3 +51,25 @@ class USUMSettings(settings.Group):
         description = "USUM Clean ExeFS code.bin (optional)"
 
     exefs_code_bin: ExefsCodeBin = ExefsCodeBin("")
+
+    class FollowerPlugin(settings.OptionalUserFilePath):
+        """
+        Optional. The Follower Pokemon plugin you downloaded from
+        https://gamebanana.com/mods/694400 (the Ultra Sun or Ultra Moon .zip,
+        or the Gen7FieldFollower.3gx inside it). The patcher installs it when
+        a seed enables follower_pokemon and no plugin is given explicitly.
+        """
+        description = "USUM Follower Pokemon plugin (.zip or .3gx, optional)"
+
+    follower_plugin: FollowerPlugin = FollowerPlugin("")
+
+    class FollowerAutoDownload(settings.Bool):
+        """
+        When a seed enables follower_pokemon and no follower_plugin is set,
+        let the patcher download the plugin's official archive from
+        GameBanana and install it only if it matches the SHA-256 pinned in
+        follower_plugin.py. Set to false to never touch the network.
+        """
+        description = "USUM Follower plugin auto-download"
+
+    follower_auto_download: typing.Union[FollowerAutoDownload, bool] = True

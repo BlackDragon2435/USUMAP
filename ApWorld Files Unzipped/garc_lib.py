@@ -33,7 +33,101 @@ no game-specific logic of its own.
 from __future__ import annotations
 
 import struct
+from collections.abc import MutableSequence, Sequence
 from dataclasses import dataclass, field
+
+# ---------------------------------------------------------------------------
+# Lazily decompressed member list
+# ---------------------------------------------------------------------------
+
+_PRISTINE = object()
+
+
+class LazyMembers(MutableSequence):
+    """
+    A fixed-length list of GARC members that LZ11-decompresses each member
+    only the first time it is read.
+
+    The encounter GARC is ~480 MB of mostly compressed map/model members that
+    no randomizer pass ever reads; decompressing all of them up front used to
+    dominate patch time. Copies made with ``copy()`` / ``copy_members`` share
+    the raw bytes and the decode cache, so laziness survives the
+    ``files = copy(garc.files)`` pattern every pass uses, and ``GARC.pack``
+    can write an untouched member's original bytes without decoding it.
+    Plain ``list(members)`` still works; it just decodes everything.
+    """
+
+    __slots__ = ("_raw", "_values", "_cache")
+    __hash__ = None  # type: ignore[assignment]
+
+    def __init__(self, raw: list[bytes], values: list | None = None, cache: dict[int, bytes] | None = None):
+        self._raw = raw
+        self._values = [_PRISTINE] * len(raw) if values is None else values
+        self._cache = {} if cache is None else cache
+
+    def _decoded(self, index: int) -> bytes:
+        value = self._cache.get(index)
+        if value is None:
+            value = _lz11_decompress_if_needed(self._raw[index])
+            self._cache[index] = value
+        return value
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [self[i] for i in range(*index.indices(len(self)))]
+        value = self._values[index]
+        if value is _PRISTINE:
+            value = self._decoded(index % len(self._values))
+        return value
+
+    def __setitem__(self, index, value) -> None:
+        if isinstance(index, slice):
+            raise TypeError("GARC member lists do not support slice assignment")
+        self._values[index] = value
+
+    def __delitem__(self, index) -> None:
+        raise TypeError("GARC member lists have a fixed length")
+
+    def insert(self, index, value) -> None:
+        raise TypeError("GARC member lists have a fixed length")
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __eq__(self, other) -> bool:
+        if not isinstance(other, Sequence) or isinstance(other, (str, bytes, bytearray)):
+            return NotImplemented
+        if len(other) != len(self):
+            return False
+        for index in range(len(self)):
+            if (
+                isinstance(other, LazyMembers)
+                and other._raw is self._raw
+                and self.is_pristine(index)
+                and other.is_pristine(index)
+            ):
+                continue
+            if self[index] != other[index]:
+                return False
+        return True
+
+    def __repr__(self) -> str:
+        return f"LazyMembers({len(self)} members)"
+
+    def copy(self) -> "LazyMembers":
+        return LazyMembers(self._raw, list(self._values), self._cache)
+
+    def is_pristine(self, index: int) -> bool:
+        """True if this member was never assigned (its raw bytes are still authoritative)."""
+        return self._values[index] is _PRISTINE
+
+    def shares_raw_with(self, other: object) -> bool:
+        return isinstance(other, LazyMembers) and other._raw is self._raw
+
+
+def copy_members(files) -> list[bytes] | LazyMembers:
+    """A mutable copy of a member list that keeps ``LazyMembers`` lazy."""
+    return files.copy() if isinstance(files, LazyMembers) else list(files)
 
 # ---------------------------------------------------------------------------
 # GARC container format
@@ -173,22 +267,18 @@ class GARC:
         offset += 4
         offset += 8  # fimg header size + data size, unused for reading
 
-        files: list[bytes] = []
         raw_files: list[bytes] = []
         for sub_entries in entries:
             if not sub_entries:
-                files.append(b"")
                 raw_files.append(b"")
                 continue
             start, _end, length = sub_entries[0]
-            raw = data[data_offset + start: data_offset + start + length]
-            raw_files.append(raw)
-            files.append(_lz11_decompress_if_needed(raw))
+            raw_files.append(data[data_offset + start: data_offset + start + length])
 
         return cls(
             version=version,
             content_pad_to_nearest=content_pad_to_nearest,
-            files=files,
+            files=LazyMembers(raw_files),
             raw_files=raw_files,
         )
 
@@ -233,14 +323,24 @@ class GARC:
         # what was originally decompressed from it - only a genuinely
         # modified subfile gets written out as fresh, uncompressed bytes.
         output_files: list[bytes] = []
-        for i, f in enumerate(files):
+        original = self.files
+        for i in range(entry_count):
+            if i < len(original) and i < len(self.raw_files):
+                if (
+                    isinstance(files, LazyMembers)
+                    and files.shares_raw_with(original)
+                    and files.is_pristine(i)
+                ):
+                    output_files.append(self.raw_files[i])
+                    continue
+                f = files[i]
+                vanilla = original[i]
+                if f is vanilla or f == vanilla:
+                    output_files.append(self.raw_files[i])
+                    continue
+            else:
+                f = files[i]
             if (
-                i < len(self.files)
-                and i < len(self.raw_files)
-                and f == self.files[i]
-            ):
-                output_files.append(self.raw_files[i])
-            elif (
                 i < len(self.raw_files)
                 and self.raw_files[i]
                 and self.raw_files[i][0] == 0x11
@@ -358,6 +458,28 @@ class GARC:
         with open(path, "wb") as f:
             f.write(self.pack(files))
 
+    def verify_packed(self, packed: bytes, files) -> None:
+        """
+        Confirms ``packed`` (from ``self.pack(files)``) decodes back to ``files``.
+
+        Members written verbatim from the source are checked by raw-byte
+        equality instead of being decompressed again; only re-encoded members
+        are decoded and compared.
+        """
+        checked = GARC.unpack(packed)
+        if checked.version != self.version or len(checked.raw_files) != len(files):
+            raise GARCFormatError("Repacked GARC has a different version or member count.")
+        lazy = isinstance(files, LazyMembers) and files.shares_raw_with(self.files)
+        for i, raw in enumerate(checked.raw_files):
+            if i < len(self.raw_files) and raw == self.raw_files[i]:
+                if lazy and files.is_pristine(i):
+                    continue
+                expected = files[i]
+                if expected is self.files[i] or expected == self.files[i]:
+                    continue
+            if checked.files[i] != files[i]:
+                raise GARCFormatError(f"Repacked GARC member {i} does not round-trip.")
+
 
 # ---------------------------------------------------------------------------
 # LZ11 ("CTR" LZSS) decompression
@@ -390,25 +512,29 @@ def lz11_decompress(data: bytes) -> bytes:
         pos = 8
 
     out = bytearray()
-    flags = 0
-    mask = 1
+    append = out.append
     n = len(data)
 
     while len(out) < decompressed_size:
-        if mask == 1:
-            if pos >= n:
-                raise ValueError("LZ11 stream ended before decompression finished")
-            flags = data[pos]
-            pos += 1
-            mask = 0x80
-        else:
-            mask >>= 1
-
-        if flags & mask:
+        if pos >= n:
+            raise ValueError("LZ11 stream ended before decompression finished")
+        flags = data[pos]
+        pos += 1
+        if flags == 0 and decompressed_size - len(out) >= 8 and pos + 8 <= n:
+            # Eight literals in a row (common, and all of lz11_dummy_compress's output).
+            out += data[pos:pos + 8]
+            pos += 8
+            continue
+        for mask in (0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01):
+            if len(out) >= decompressed_size:
+                break
+            if not flags & mask:
+                append(data[pos])
+                pos += 1
+                continue
             byte1 = data[pos]
             pos += 1
             length_indicator = byte1 >> 4
-
             if length_indicator == 0:
                 byte2, byte3 = data[pos], data[pos + 1]
                 pos += 2
@@ -422,18 +548,19 @@ def lz11_decompress(data: bytes) -> bytes:
             else:
                 byte2 = data[pos]
                 pos += 1
-                length = ((byte1 & 0xF0) >> 4) + 1
+                length = length_indicator + 1
                 disp = (((byte1 & 0x0F) << 8) | byte2) + 1
 
-            if disp > len(out):
+            written = len(out)
+            if disp > written:
                 raise ValueError("Invalid LZ11 back-reference (disp > written length)")
-
-            start = len(out) - disp
-            for i in range(length):
-                out.append(out[start + i])
-        else:
-            out.append(data[pos])
-            pos += 1
+            start = written - disp
+            if disp >= length:
+                out += out[start:start + length]
+            else:
+                # Overlapping copy: the source window repeats every `disp` bytes.
+                pattern = out[start:]
+                out += (pattern * (length // disp + 1))[:length]
 
     return bytes(out)
 

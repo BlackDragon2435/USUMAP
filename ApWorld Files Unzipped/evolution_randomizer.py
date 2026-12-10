@@ -60,8 +60,19 @@ MAX_SPECIES_ID_USUM = 807
 
 # Gen 7 method IDs from UPR-ZX EvolutionType / Gen7RomHandler.
 METHOD_LEVEL = 4
+METHOD_USE_ITEM = 8
 TRADE_METHODS = frozenset((5, 6, 7))
 STANDARDIZED_TRADE_LEVEL = 36
+
+# Friendship methods (1 = any time, 2 = day, 3 = night) and the three
+# location methods (25 = magnetic field, 26 = Moss Rock, 27 = Ice Rock),
+# verified against the vanilla a/0/1/4 rows for Eevee, Magneton, Nosepass,
+# Charjabug, Golbat, Pichu and Munchlax.
+FRIENDSHIP_METHODS = frozenset((1, 2, 3))
+EASED_FRIENDSHIP_LEVEL = 25
+ITEM_SUN_STONE = 80
+ITEM_MOON_STONE = 81
+LOCATION_METHOD_ITEMS = {25: 83, 26: 85, 27: 849}  # Thunder, Leaf, Ice Stone
 
 # Copied verbatim from pk3DS.Core/Legality/Legal.cs (Legendary_USUM / Mythical_USUM).
 LEGENDARY_USUM = [
@@ -127,6 +138,57 @@ def standardize_trade_evolutions(
         if modified:
             out[row_index] = bytes(data)
 
+    return out, changes
+
+
+def ease_friendship_and_location_evolutions(
+    files: list[bytes],
+) -> tuple[list[bytes], list[tuple[int, int, int, int]]]:
+    """
+    Replace friendship and location-only evolutions with reliable triggers.
+
+    Friendship evolutions become a plain level-25 evolution, except on rows
+    that hold both a day and a night friendship branch (Eevee), where day
+    becomes a Sun Stone and night a Moon Stone so both targets stay
+    reachable. Location evolutions become the matching evolution stone.
+    Returns ``(new_files, changes)`` with ``(row, slot, old_method, target)``.
+    """
+    out = list(files)
+    changes: list[tuple[int, int, int, int]] = []
+    for row_index, subfile in enumerate(out):
+        if len(subfile) != SUBFILE_SIZE:
+            continue
+        data = bytearray(subfile)
+        methods = {
+            struct.unpack_from("<H", data, slot * ENTRY_SIZE + OFS_METHOD)[0]
+            for slot in range(ENTRY_COUNT)
+            if struct.unpack_from("<H", data, slot * ENTRY_SIZE + OFS_SPECIES)[0]
+        }
+        split_day_night = {2, 3} <= methods
+        modified = False
+        for slot in range(ENTRY_COUNT):
+            base = slot * ENTRY_SIZE
+            method = struct.unpack_from("<H", data, base + OFS_METHOD)[0]
+            target = struct.unpack_from("<H", data, base + OFS_SPECIES)[0]
+            if not target:
+                continue
+            if method in FRIENDSHIP_METHODS and not (split_day_night and method in (2, 3)):
+                new_method, argument, level = METHOD_LEVEL, 0, EASED_FRIENDSHIP_LEVEL
+            elif method in (2, 3):
+                new_method, argument, level = (
+                    METHOD_USE_ITEM, ITEM_SUN_STONE if method == 2 else ITEM_MOON_STONE, 0
+                )
+            elif method in LOCATION_METHOD_ITEMS:
+                new_method, argument, level = METHOD_USE_ITEM, LOCATION_METHOD_ITEMS[method], 0
+            else:
+                continue
+            struct.pack_into("<H", data, base + OFS_METHOD, new_method)
+            struct.pack_into("<H", data, base + OFS_ARGUMENT, argument)
+            data[base + OFS_LEVEL] = level
+            changes.append((row_index, slot, method, target))
+            modified = True
+        if modified:
+            out[row_index] = bytes(data)
     return out, changes
 
 

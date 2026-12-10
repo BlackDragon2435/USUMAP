@@ -63,6 +63,7 @@ TRDATA_SIZE = 0x14
 TRDATA_NUM_POKEMON_OFFSET = 0x03
 
 TRPOKE_SLOT_SIZE = 0x20
+TRPOKE_LEVEL_OFFSET = 0x0E  # u16, verified against vanilla trainer rosters
 TRPOKE_SPECIES_OFFSET = 0x10
 TRPOKE_FORM_OFFSET = 0x12
 TRPOKE_MOVE_OFFSETS = (0x18, 0x1A, 0x1C, 0x1E)
@@ -119,6 +120,8 @@ def randomize_trainer_roster(
     move_pool: list[int],
     moves_per_pokemon: int,
     forced_move_id: int | None = None,
+    level_scale_percent: int = 100,
+    randomize_moves: bool = True,
 ) -> tuple[bytes, int, int]:
     """
     Randomizes every Pokemon slot's Species and (previously non-zero) move
@@ -131,6 +134,12 @@ def randomize_trainer_roster(
 
     for slot in iter_trpoke_slots(subfile):
         base = slot * TRPOKE_SLOT_SIZE
+
+        if level_scale_percent != 100:
+            level = struct.unpack_from("<H", data, base + TRPOKE_LEVEL_OFFSET)[0]
+            if level:
+                scaled = max(1, min(100, (level * level_scale_percent + 50) // 100))
+                struct.pack_into("<H", data, base + TRPOKE_LEVEL_OFFSET, scaled)
 
         species_ofs = base + TRPOKE_SPECIES_OFFSET
         (species,) = struct.unpack_from("<H", data, species_ofs)
@@ -149,6 +158,8 @@ def randomize_trainer_roster(
                 old_move = struct.unpack_from("<H", data, ofs)[0]
                 struct.pack_into("<H", data, ofs, replacement)
                 moves_changed += old_move != replacement
+            continue
+        if not randomize_moves:
             continue
 
         filled_offsets = [
@@ -181,6 +192,8 @@ def randomize_trpoke_garc(
     moves_per_pokemon: int,
     trdata_files: list[bytes] | None = None,
     forced_move_id: int | None = None,
+    level_scale_percent: int = 100,
+    randomize_moves: bool = True,
 ) -> tuple[list[bytes], int, int]:
     """
     Walks every trainer's roster subfile inside an unpacked "trpoke" GARC
@@ -213,7 +226,8 @@ def randomize_trpoke_garc(
         rng = random.Random(f"{seed}:{trainer_index}")
 
         new_subfile, species_changed, moves_changed = randomize_trainer_roster(
-            subfile, species_map, rng, move_pool, moves_per_pokemon, forced_move_id
+            subfile, species_map, rng, move_pool, moves_per_pokemon, forced_move_id, level_scale_percent,
+            randomize_moves,
         )
         if new_subfile != subfile:
             files[trainer_index] = new_subfile
