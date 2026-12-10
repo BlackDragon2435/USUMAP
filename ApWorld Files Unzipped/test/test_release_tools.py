@@ -9,8 +9,16 @@ from tempfile import TemporaryDirectory
 from ..emulator_install import install_to_emulator, per_game_config_path, set_cpu_clock
 from ..patch_container import AP_HEADER_NAME, MANIFEST_NAME, PatchFileError, read_patch_file
 from ..pokemon_species import species_id
+from ..version import pack_versions_compatible
 
 TID = "00040000001B5100"
+
+
+class TestPackVersionCompatibility(unittest.TestCase):
+    def test_bugfix_releases_share_seeds(self) -> None:
+        self.assertTrue(pack_versions_compatible("1.6.0", "1.6.1"))
+        self.assertFalse(pack_versions_compatible("1.5.2", "1.6.1"))
+        self.assertFalse(pack_versions_compatible(None, "1.6.1"))
 
 
 class TestPatchFileReading(unittest.TestCase):

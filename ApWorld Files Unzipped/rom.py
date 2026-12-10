@@ -35,7 +35,7 @@ eyeball exactly what a seed is supposed to do):
     {
       "format": "apusum",
       "format_version": 3,
-      "pack_version": "1.6.0",
+      "pack_version": "1.6.1",
       "game": "Pokemon Ultra Sun and Ultra Moon",
       "slot_name": "Ash",
       "seed": 1234567890123,

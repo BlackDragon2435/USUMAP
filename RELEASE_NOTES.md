@@ -1,4 +1,10 @@
-# USUMAP v1.6.0
+# USUMAP v1.6.1
+
+## v1.6.1 fixes
+
+- Patch files from any v1.6.x release now work with any other v1.6.x patcher, so future bugfix updates won't
+  invalidate seeds that are already generated.
+- Removed the leftover PopTracker build folder from the repository.
 
 ## Downloads
 
